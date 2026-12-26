@@ -5,7 +5,7 @@ Live: https://drekxus.vercel.app
 ## How it is wired (free, no card)
 
 - Memory: Neon Postgres (free plan) connected in Vercel Storage. Vercel sets DATABASE_URL automatically. Do not use local SQLite on Vercel; it is not persistent.
-- AI: Google Gemini through its OpenAI-compatible endpoint, called server-side only from app.py. Default model: gemini-2.5-flash (override with GEMINI_MODEL).
+- AI: Google Gemini through its OpenAI-compatible endpoint, called server-side only from app.py. Default model: gemini-3.5-flash-lite (2.5 is deprecated for new projects; fallbacks are built in) (override with GEMINI_MODEL).
 
 ## The one step Drek does himself
 
