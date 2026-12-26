@@ -738,6 +738,35 @@ async function sendMessage() {
 # API ROUTES
 # =====================================================
 
+@app.route("/api/vision", methods=["POST"])
+def vision():
+
+    data = request.get_json(silent=True) or {}
+
+    message = str(data.get("message", "Describe this image.")).strip()
+    image_data = data.get("image", "")
+    department = str(data.get("department", "central"))
+
+    if not image_data:
+        return jsonify({"error": "Please upload an image."}), 400
+
+    if len(image_data) > 7 * 1024 * 1024:
+        return jsonify({"error": "Image upload is too large."}), 413
+
+    if department not in AGENTS:
+        department = "central"
+
+    if department == "central":
+        department = select_department(message)
+
+    answer = analyze_image(message, image_data, department)
+
+    return jsonify({
+        "answer": answer,
+        "department": department,
+        "department_name": AGENTS[department]["name"]
+    })
+
 @app.route("/")
 def home():
     return render_template_string(HTML, agents=AGENTS)
