@@ -21,6 +21,7 @@ engine = create_engine(DATABASE_URL or "sqlite:////tmp/drekxus_memory.db", pool_
 DB_READY = False
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024
 app.secret_key = os.getenv("APP_SECRET") or os.urandom(32).hex()
 
 # Gemini free key: Drek pastes GEMINI_API_KEY server-side only in Vercel Environment Variables. Never in code or the browser.
