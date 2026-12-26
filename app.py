@@ -436,6 +436,99 @@ Clearly distinguish observations from estimates.
         app.logger.exception("Vision AI failed")
         return "Vision AI encountered an error. Check the server logs and Gemini model compatibility."
 
+# =====================================================
+# DREKXUS VISION AI
+# =====================================================
+
+import base64
+import binascii
+
+def analyze_image(message, image_data, department="central"):
+    if not client:
+        return "Gemini AI is not connected."
+
+    if department not in AGENTS:
+        department = "central"
+
+    if not isinstance(image_data, str) or "," not in image_data:
+        return "Invalid image upload."
+
+    header, encoded = image_data.split(",", 1)
+
+    allowed_types = {
+        "data:image/jpeg;base64": "image/jpeg",
+        "data:image/png;base64": "image/png",
+        "data:image/webp;base64": "image/webp"
+    }
+
+    mime_type = allowed_types.get(header)
+
+    if not mime_type:
+        return "Please upload a JPEG, PNG or WebP image."
+
+    try:
+        raw_image = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error):
+        return "The uploaded image is invalid."
+
+    if not raw_image or len(raw_image) > 5 * 1024 * 1024:
+        return "Image must be smaller than 5 MB."
+
+    agent = AGENTS[department]
+
+    instructions = f"""
+You are DREKXUS Vision AI.
+
+CENTRAL INTELLIGENCE:
+{AGENTS['central']['instructions']}
+
+SPECIALIST:
+{agent['name']}
+{agent['instructions']}
+
+Analyze the supplied image carefully.
+Describe visible details accurately.
+Do not invent objects or details that cannot be seen.
+Clearly distinguish observations from estimates.
+"""
+
+    try:
+        response = client.chat.completions.create(
+            model=MODEL,
+            messages=[
+                {"role": "system", "content": instructions},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": message},
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": image_data
+                            }
+                        }
+                    ]
+                }
+            ]
+        )
+
+        answer = (
+            response.choices[0].message.content or ""
+        ).strip()
+
+        if answer:
+            save_memory(department, "user", "[Image analysis] " + message)
+            save_memory(department, "assistant", answer)
+            log_activity(department, "Image analysis")
+
+            return answer
+
+        return "DREKXUS could not analyze this image."
+
+    except Exception:
+        app.logger.exception("Vision AI failed")
+        return "Vision AI encountered an error. Check the server logs and Gemini model compatibility."
+
 
 # =====================================================
 # GUARDIAN — BASIC ACTION CONTROL
