@@ -763,6 +763,167 @@ async function sendMessage() {
     button.disabled = false;
     button.textContent = "SEND COMMAND";
 }
+
+// =====================================================
+// DREKXUS ANDROID VOICE AI
+// =====================================================
+
+let drekxusRecognition = null;
+
+function startVoice() {
+    const SpeechRecognition =
+        window.SpeechRecognition ||
+        window.webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+        alert("Voice recognition is not supported in this browser. Try Chrome on Android.");
+        return;
+    }
+
+    drekxusRecognition = new SpeechRecognition();
+    drekxusRecognition.lang = "en-CA";
+    drekxusRecognition.continuous = false;
+    drekxusRecognition.interimResults = false;
+
+    drekxusRecognition.onresult = function(event) {
+        const spoken = event.results[0][0].transcript;
+        document.getElementById("message").value = spoken;
+    };
+
+    drekxusRecognition.onerror = function(event) {
+        document.getElementById("answer").textContent =
+            "Microphone error: " + event.error;
+    };
+
+    drekxusRecognition.start();
+}
+
+function stopVoice() {
+    if (drekxusRecognition) {
+        drekxusRecognition.stop();
+    }
+}
+
+// =====================================================
+// DREKXUS SPOKEN RESPONSES
+// =====================================================
+
+function speakAnswer() {
+    const answer = document.getElementById("answer").textContent;
+
+    if (!("speechSynthesis" in window)) {
+        alert("Speech playback is not supported.");
+        return;
+    }
+
+    window.speechSynthesis.cancel();
+
+    const speech = new SpeechSynthesisUtterance(answer);
+    speech.lang = "en-CA";
+    speech.rate = 1;
+    speech.pitch = 1;
+
+    window.speechSynthesis.speak(speech);
+}
+
+// =====================================================
+// DREKXUS IMAGE UPLOAD AND ANALYSIS
+// =====================================================
+
+let selectedImageData = null;
+
+async function prepareImage(event) {
+    const file = event.target.files[0];
+
+    if (!file) return;
+
+    if (!file.type.startsWith("image/")) {
+        alert("Please select an image.");
+        return;
+    }
+
+    try {
+        const bitmap = await createImageBitmap(file);
+
+        const maxDimension = 1600;
+        const scale = Math.min(
+            1,
+            maxDimension / Math.max(bitmap.width, bitmap.height)
+        );
+
+        const canvas = document.createElement("canvas");
+
+        canvas.width = Math.round(bitmap.width * scale);
+        canvas.height = Math.round(bitmap.height * scale);
+
+        const context = canvas.getContext("2d");
+
+        context.fillStyle = "#ffffff";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(
+            bitmap, 0, 0, canvas.width, canvas.height
+        );
+
+        bitmap.close();
+
+        selectedImageData = canvas.toDataURL(
+            "image/jpeg", 0.75
+        );
+
+        document.getElementById("imagePreview").innerHTML =
+            '<img src="' + selectedImageData +
+            '" style="width:100%;max-height:300px;object-fit:contain;border-radius:12px;margin-top:12px;">';
+
+        document.getElementById("answer").textContent =
+            "Image ready for DREKXUS Vision AI.";
+
+    } catch (error) {
+        selectedImageData = null;
+        alert("Could not process this image.");
+    }
+}
+
+async function analyzeUploadedImage() {
+    if (!selectedImageData) {
+        alert("Upload a photograph first.");
+        return;
+    }
+
+    const answer = document.getElementById("answer");
+    answer.textContent = "DREKXUS is analyzing your image...";
+
+    const message =
+        document.getElementById("message").value.trim() ||
+        "Describe this image in detail.";
+
+    try {
+        const response = await fetch("/api/vision", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                message: message,
+                image: selectedImageData,
+                department:
+                    document.getElementById("department").value
+            })
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            throw new Error(data.error || "Image analysis failed.");
+        }
+
+        answer.textContent = data.answer || "No analysis returned.";
+
+    } catch (error) {
+        answer.textContent = error.message ||
+            "Vision AI connection failed.";
+    }
+}
+
 </script>
 
 </body>
