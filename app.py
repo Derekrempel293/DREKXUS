@@ -25,7 +25,7 @@ app.secret_key = os.getenv("APP_SECRET") or os.urandom(32).hex()
 
 # Gemini free key: Drek pastes GEMINI_API_KEY server-side only in Vercel Environment Variables. Never in code or the browser.
 API_KEY = os.getenv("GEMINI_API_KEY")
-MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 client = (
     OpenAI(
@@ -315,17 +315,22 @@ IMPORTANT OPERATING RULES:
 - Provide practical, organized answers.
 """
 
-    try:
-        response = client.chat.completions.create(
-            model=MODEL,
-            messages=[
-                dict(role="system", content=instructions),
-                dict(role="user", content=message),
-            ],
-        )
-        answer = (response.choices[0].message.content or "").strip() or "Gemini returned an empty reply. Try again."
-    except Exception as error:
-        print(f"Gemini request failed: {error}")
+    answer = None
+    for model_name in dict.fromkeys([MODEL, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-helium", "gemini-flash-latest"]):
+        try:
+            response = client.chat.completions.create(
+                model=model_name,
+                messages=[
+                    dict(role="system", content=instructions),
+                    dict(role="user", content=message),
+                ],
+            )
+            answer = (response.choices[0].message.content or "").strip()
+            if answer:
+                break
+        except Exception as error:
+            print(f"Gemini request failed for {model_name}: {error}")
+    if not answer:
         save_memory(department, "user", message)
         log_activity(department, message)
         return ("Gemini request failed. Check GEMINI_API_KEY and GEMINI_MODEL in Vercel "
