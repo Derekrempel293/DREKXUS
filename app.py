@@ -684,8 +684,43 @@ button:disabled {
         {% endfor %}
     </select>
 
-    <textarea id="message"
-    placeholder="What would you like DREKXUS to do?"></textarea>
+<textarea id="message"
+placeholder="Speak or type your instructions to DREKXUS..."></textarea>
+
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
+    <button type="button" onclick="startVoice()">
+        🎤 SPEAK
+    </button>
+
+    <button type="button" onclick="stopVoice()">
+        ⏹ STOP LISTENING
+    </button>
+</div>
+
+<input
+    id="imageFile"
+    type="file"
+    accept="image/jpeg,image/png,image/webp"
+    capture="environment"
+    style="display:none"
+    onchange="prepareImage(event)"
+>
+
+<button type="button"
+onclick="document.getElementById('imageFile').click()">
+    📷 UPLOAD PHOTO / CAMERA
+</button>
+
+<div id="imagePreview"></div>
+
+<button type="button" onclick="analyzeUploadedImage()">
+    🔍 ANALYZE IMAGE
+</button>
+
+<button type="button" onclick="speakAnswer()">
+    🔊 SPEAK ANSWER
+</button>
+ </textarea>
 
     <button id="send" onclick="sendMessage()">
         SEND COMMAND
