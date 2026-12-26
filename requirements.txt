@@ -3,3 +3,4 @@ openai
 gunicorn
 sqlalchemy
 psycopg[binary]
+Pillow
