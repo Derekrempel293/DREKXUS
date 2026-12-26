@@ -1,5 +1,5 @@
 import os
-import sqlite3
+from sqlalchemy import create_engine, text
 from datetime import datetime
 from flask import Flask, request, jsonify, render_template_string
 from openai import OpenAI
@@ -9,16 +9,32 @@ from openai import OpenAI
 # =====================================================
 
 APP_NAME = "DREKXUS AI"
-DATABASE = "drekxus_memory.db"
+# Persistent memory: Neon Postgres via DATABASE_URL (Vercel Storage).
+# /tmp SQLite is only a boot fallback and is NOT persistent on Vercel.
+DATABASE_URL = os.getenv("DATABASE_URL", "")
+PERSISTENT_DB = bool(DATABASE_URL)
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = "postgresql+psycopg://" + DATABASE_URL[len("postgres://"): ]
+elif DATABASE_URL.startswith("postgresql://"):
+    DATABASE_URL = "postgresql+psycopg://" + DATABASE_URL[len("postgresql://"): ]
+engine = create_engine(DATABASE_URL or "sqlite:////tmp/drekxus_memory.db", pool_pre_ping=True)
+DB_READY = False
 
 app = Flask(__name__)
-app.secret_key = os.getenv("APP_SECRET", "change-this-secret")
+app.secret_key = os.getenv("APP_SECRET") or os.urandom(32).hex()
 
-# Set these in your Replit Secrets.
-API_KEY = os.getenv("OPENAI_API_KEY")
-MODEL = os.getenv("OPENAI_MODEL")
+# Gemini free key: Drek pastes GEMINI_API_KEY server-side only in Vercel Environment Variables. Never in code or the browser.
+API_KEY = os.getenv("GEMINI_API_KEY")
+MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 
-client = OpenAI(api_key=API_KEY) if API_KEY else None
+client = (
+    OpenAI(
+        api_key=API_KEY,
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+    )
+    if API_KEY
+    else None
+)
 
 # =====================================================
 # SPECIALIST DEPARTMENTS
@@ -153,70 +169,64 @@ Recommend safer alternatives.
 # DATABASE — PERSISTENT MEMORY
 # =====================================================
 
-def database():
-    connection = sqlite3.connect(DATABASE)
-    connection.row_factory = sqlite3.Row
-    return connection
-
-
 def initialize_database():
-    with database() as db:
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS memories (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                department TEXT,
-                role TEXT,
-                message TEXT,
-                created_at TEXT
-            )
-        """)
-
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS activity (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                department TEXT,
-                task TEXT,
-                created_at TEXT
-            )
-        """)
+    global DB_READY
+    if DB_READY:
+        return True
+    id_type = "SERIAL PRIMARY KEY" if PERSISTENT_DB else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    try:
+        with engine.begin() as db:
+            db.execute(text(f"CREATE TABLE IF NOT EXISTS memories (id {id_type}, department TEXT NOT NULL, role TEXT NOT NULL, message TEXT NOT NULL, created_at TEXT NOT NULL)"))
+            db.execute(text(f"CREATE TABLE IF NOT EXISTS activity_log (id {id_type}, department TEXT NOT NULL, event TEXT NOT NULL, created_at TEXT NOT NULL)"))
+        DB_READY = True
+    except Exception as error:
+        print(f"Database initialization failed: {error}")
+        DB_READY = False
+    return DB_READY
 
 
 def save_memory(department, role, message):
-    with database() as db:
-        db.execute("""
-            INSERT INTO memories
-            (department, role, message, created_at)
-            VALUES (?, ?, ?, ?)
-        """, (
-            department,
-            role,
-            message[:12000],
-            datetime.utcnow().isoformat()
-        ))
+    if not initialize_database():
+        return False
+    try:
+        with engine.begin() as db:
+            db.execute(text("INSERT INTO memories (department, role, message, created_at) VALUES (:department, :role, :message, :created_at)"), {"department": department, "role": role, "message": message, "created_at": datetime.utcnow().isoformat()})
+        return True
+    except Exception as error:
+        print(f"Memory save failed: {error}")
+        return False
 
 
-def get_memory(limit=12):
-    with database() as db:
-        rows = db.execute("""
-            SELECT department, role, message
-            FROM memories
-            ORDER BY id DESC
-            LIMIT ?
-        """, (limit,)).fetchall()
+def get_memory(limit=20):
+    if not initialize_database():
+        return []
+    try:
+        with engine.connect() as db:
+            rows = db.execute(text("SELECT department, role, message, created_at FROM memories ORDER BY id DESC LIMIT :limit"), {"limit": limit}).mappings().fetchall()
+        return [dict(row) for row in reversed(rows)]
+    except Exception as error:
+        print(f"Memory read failed: {error}")
+        return []
 
-    return list(reversed(rows))
+
+def count_memory():
+    if not initialize_database():
+        return 0
+    try:
+        with engine.connect() as db:
+            return int(db.execute(text("SELECT COUNT(*) FROM memories")).scalar() or 0)
+    except Exception:
+        return 0
 
 
-def log_activity(department, task):
-    with database() as db:
-        db.execute("""
-            INSERT INTO activity (department, task, created_at)
-            VALUES (?, ?, ?)
-        """, (
-            department,
-            task[:1000],
-            datetime.utcnow().isoformat()
-        ))
+def log_activity(department, event):
+    if not initialize_database():
+        return
+    try:
+        with engine.begin() as db:
+            db.execute(text("INSERT INTO activity_log (department, event, created_at) VALUES (:department, :event, :created_at)"), {"department": department, "event": event, "created_at": datetime.utcnow().isoformat()})
+    except Exception as error:
+        print(f"Activity log failed: {error}")
 
 
 initialize_database()
@@ -267,9 +277,11 @@ def run_agent(message, department="central"):
         department = "central"
 
     if not client:
+        save_memory(department, "user", message)
+        log_activity(department, message)
         return (
-            "DREKXUS is running, but its cloud AI is not connected. "
-            "Add OPENAI_API_KEY and OPENAI_MODEL in Replit Secrets."
+            "DREKXUS is running, but Gemini is not connected yet. "
+            "Drek: paste GEMINI_API_KEY (free Google AI Studio key) in Vercel Settings, Environment Variables, then redeploy. It stays server-side."
         )
 
     agent = AGENTS[department]
@@ -303,13 +315,21 @@ IMPORTANT OPERATING RULES:
 - Provide practical, organized answers.
 """
 
-    response = client.responses.create(
-        model=MODEL,
-        instructions=instructions,
-        input=message
-    )
-
-    answer = response.output_text
+    try:
+        response = client.chat.completions.create(
+            model=MODEL,
+            messages=[
+                dict(role="system", content=instructions),
+                dict(role="user", content=message),
+            ],
+        )
+        answer = (response.choices[0].message.content or "").strip() or "Gemini returned an empty reply. Try again."
+    except Exception as error:
+        print(f"Gemini request failed: {error}")
+        save_memory(department, "user", message)
+        log_activity(department, message)
+        return ("Gemini request failed. Check GEMINI_API_KEY and GEMINI_MODEL in Vercel "
+                "and the free-tier quota, then try again.")
 
     save_memory(department, "user", message)
     save_memory(department, "assistant", answer)
@@ -587,17 +607,23 @@ def status():
         "status": "online",
         "cloud_ai_connected": client is not None,
         "departments": list(AGENTS.keys()),
-        "memory": "SQLite enabled"
+        "ai_provider": "Google Gemini (OpenAI-compatible)",
+        "model": MODEL if client else None,
+        "database_connected": initialize_database(),
+        "memory_persistent": PERSISTENT_DB,
+        "memory_count": count_memory(),
+        "memory": "Neon Postgres (persistent)" if PERSISTENT_DB else "SQLite /tmp fallback (not persistent)"
     })
 
 
 @app.route("/api/memory")
 def memory_status():
-    memories = get_memory(limit=20)
 
     return jsonify({
-        "count": len(memories),
-        "memory": [dict(item) for item in memories]
+        "count": count_memory(),
+        "persistent": PERSISTENT_DB,
+        "database_connected": initialize_database(),
+        "memory": "Contents are not exposed publicly; DREKXUS uses them in chat."
     })
 
 
