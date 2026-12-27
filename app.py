@@ -23,18 +23,22 @@ DB_READY = False
 app = Flask(__name__)
 app.secret_key = os.getenv("APP_SECRET") or os.urandom(32).hex()
 
-# Gemini free key: Drek pastes GEMINI_API_KEY server-side only in Vercel Environment Variables. Never in code or the browser.
-API_KEY = os.getenv("GEMINI_API_KEY")
-MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+# Provider keys stay server-side in Vercel Environment Variables.
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
 
-client = (
+gemini_client = (
     OpenAI(
-        api_key=API_KEY,
+        api_key=GEMINI_API_KEY,
         base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
     )
-    if API_KEY
+    if GEMINI_API_KEY
     else None
 )
+
+openai_client = OpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None
 
 # =====================================================
 # SPECIALIST DEPARTMENTS
@@ -271,18 +275,40 @@ def select_department(message):
 # AI ENGINE
 # =====================================================
 
-def run_agent(message, department="central"):
+def run_agent(message, department="central", provider="gemini"):
 
     if department not in AGENTS:
         department = "central"
 
-    if not client:
+    if provider == "openai":
+        active_client = openai_client
+        active_name = "ChatGPT"
+        preferred_models = [OPENAI_MODEL]
+    else:
+        active_client = gemini_client
+        active_name = "Gemini"
+        preferred_models = [
+            GEMINI_MODEL,
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemini-helium",
+            "gemini-flash-latest",
+        ]
+
+    if not active_client:
+        if provider == "openai":
+            setup_message = (
+                "DREKXUS is running, but ChatGPT is not connected yet. "
+                "Add OPENAI_API_KEY server-side in Vercel Environment Variables, then redeploy."
+            )
+        else:
+            setup_message = (
+                "DREKXUS is running, but Gemini is not connected yet. "
+                "Add GEMINI_API_KEY server-side in Vercel Environment Variables, then redeploy."
+            )
         save_memory(department, "user", message)
         log_activity(department, message)
-        return (
-            "DREKXUS is running, but Gemini is not connected yet. "
-            "Drek: paste GEMINI_API_KEY (free Google AI Studio key) in Vercel Settings, Environment Variables, then redeploy. It stays server-side."
-        )
+        return setup_message
 
     agent = AGENTS[department]
 
@@ -316,9 +342,9 @@ IMPORTANT OPERATING RULES:
 """
 
     answer = None
-    for model_name in dict.fromkeys([MODEL, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-helium", "gemini-flash-latest"]):
+    for model_name in dict.fromkeys(preferred_models):
         try:
-            response = client.chat.completions.create(
+            response = active_client.chat.completions.create(
                 model=model_name,
                 messages=[
                     dict(role="system", content=instructions),
@@ -329,12 +355,15 @@ IMPORTANT OPERATING RULES:
             if answer:
                 break
         except Exception as error:
-            print(f"Gemini request failed for {model_name}: {error}")
+            print(f"{active_name} request failed for {model_name}: {error}")
     if not answer:
         save_memory(department, "user", message)
         log_activity(department, message)
-        return ("Gemini request failed. Check GEMINI_API_KEY and GEMINI_MODEL in Vercel "
-                "and the free-tier quota, then try again.")
+        if provider == "openai":
+            return ("ChatGPT request failed. Check OPENAI_API_KEY and OPENAI_MODEL "
+                    "in Vercel and the API quota, then try again.")
+        return ("Gemini request failed. Check GEMINI_API_KEY and GEMINI_MODEL "
+                "in Vercel and the free-tier quota, then try again.")
 
     save_memory(department, "user", message)
     save_memory(department, "assistant", answer)
@@ -488,6 +517,11 @@ button:disabled {
 <div class="chat">
     <h3>Talk to DREKXUS</h3>
 
+    <select id="provider">
+        <option value="openai">ChatGPT (OpenAI)</option>
+        <option value="gemini">Google Gemini</option>
+    </select>
+
     <select id="department">
         <option value="central">Central Intelligence</option>
         {% for key, agent in agents.items() %}
@@ -510,6 +544,7 @@ button:disabled {
 <script>
 async function sendMessage() {
     const message = document.getElementById("message").value;
+    const provider = document.getElementById("provider").value;
     const department = document.getElementById("department").value;
     const answer = document.getElementById("answer");
     const button = document.getElementById("send");
@@ -527,7 +562,7 @@ async function sendMessage() {
         const response = await fetch("/api/chat", {
             method: "POST",
             headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({message, department})
+            body: JSON.stringify({message, department, provider})
         });
 
         const data = await response.json();
@@ -563,6 +598,7 @@ def chat():
 
     message = str(data.get("message", "")).strip()
     department = str(data.get("department", "central"))
+    provider = str(data.get("provider", "openai"))
 
     if not message:
         return jsonify({"error": "A message is required."}), 400
@@ -572,6 +608,9 @@ def chat():
 
     if department not in AGENTS:
         department = "central"
+
+    if provider not in {"openai", "gemini"}:
+        provider = "openai"
 
     # Automatic department selection when Central is selected.
     if department == "central":
@@ -589,12 +628,13 @@ def chat():
         })
 
     try:
-        answer = run_agent(message, department)
+        answer = run_agent(message, department, provider)
 
         return jsonify({
             "answer": answer,
             "department": department,
-            "department_name": AGENTS[department]["name"]
+            "department_name": AGENTS[department]["name"],
+            "provider": provider
         })
 
     except Exception as error:
@@ -610,10 +650,21 @@ def status():
     return jsonify({
         "system": APP_NAME,
         "status": "online",
-        "cloud_ai_connected": client is not None,
+        "cloud_ai_connected": openai_client is not None or gemini_client is not None,
         "departments": list(AGENTS.keys()),
-        "ai_provider": "Google Gemini (OpenAI-compatible)",
-        "model": MODEL if client else None,
+        "providers": {
+            "openai": {
+                "connected": openai_client is not None,
+                "name": "ChatGPT (OpenAI)",
+                "model": OPENAI_MODEL if openai_client else None
+            },
+            "gemini": {
+                "connected": gemini_client is not None,
+                "name": "Google Gemini",
+                "model": GEMINI_MODEL if gemini_client else None
+            }
+        },
+        "ai_provider": "ChatGPT and Google Gemini",
         "database_connected": initialize_database(),
         "memory_persistent": PERSISTENT_DB,
         "memory_count": count_memory(),

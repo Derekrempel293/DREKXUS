@@ -2,18 +2,18 @@
 
 Live: https://drekxus.vercel.app
 
-## How it is wired (free, no card)
+## How it is wired
 
 - Memory: Neon Postgres (free plan) connected in Vercel Storage. Vercel sets DATABASE_URL automatically. Do not use local SQLite on Vercel; it is not persistent.
-- AI: Google Gemini through its OpenAI-compatible endpoint, called server-side only from app.py. Default model: gemini-3.5-flash-lite (2.5 is deprecated for new projects; fallbacks are built in) (override with GEMINI_MODEL).
+- AI: ChatGPT (OpenAI) and Google Gemini, called server-side only from app.py. Users can choose a provider in the chat UI.
 
-## The one step Drek does himself
+## Connect a provider
 
-1. Get a free key from Google AI Studio (aistudio.google.com/apikey). No card for the free tier.
-2. In Vercel: drekxus project, Settings, Environment Variables.
-3. Add GEMINI_API_KEY, paste the key yourself, choose Production (and Preview if you want), mark it Sensitive, and save.
-4. Redeploy the latest deployment (Deployments, three dots, Redeploy), because env vars only apply to new deployments.
-5. Never paste the key into GitHub, the chat page, or any client-side code.
+For ChatGPT, add `OPENAI_API_KEY` in Vercel Settings, Environment Variables. Optional: set `OPENAI_MODEL` (default: `gpt-4.1-mini`). The key remains server-side and must never be added to GitHub or browser code.
+
+For Gemini, add `GEMINI_API_KEY`. Optional: set `GEMINI_MODEL` (default: `gemini-3.5-flash-lite`).
+
+After changing environment variables, redeploy the latest deployment.
 
 ## Verify
 
