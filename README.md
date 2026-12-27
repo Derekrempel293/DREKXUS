@@ -2,6 +2,10 @@
 
 Live: https://drekxus.vercel.app
 
+## Secure access
+
+The dashboard and APIs require the single-owner password login. Configure `APP_SECRET` and `DREKXUS_PASSWORD_HASH` in Vercel before deployment; without them, the app fails closed with HTTP 503. See [SECURITY.md](SECURITY.md) for safe local generation instructions. Never commit passwords or API keys.
+
 ## How it is wired
 
 - Memory: Neon Postgres (free plan) connected in Vercel Storage. Vercel sets DATABASE_URL automatically. Do not use local SQLite on Vercel; it is not persistent.
@@ -18,4 +22,4 @@ After changing environment variables, redeploy the latest deployment.
 ## Verify
 
 - GET /api/status should show cloud_ai_connected true, ai_provider Google Gemini, database_connected true, memory_persistent true.
-- Chat once, note memory_count in /api/status, chat again and ask DREKXUS what you just told it. Memory contents are not exposed at /api/memory on purpose; only the count is public.
+- Sign in, then verify chat and the authenticated status endpoint. Unauthenticated API requests should return HTTP 401.

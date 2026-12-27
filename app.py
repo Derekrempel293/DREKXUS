@@ -1,7 +1,9 @@
 import os
+import secrets
+from werkzeug.security import check_password_hash
 from sqlalchemy import create_engine, text
 from datetime import datetime
-from flask import Flask, request, jsonify, render_template_string
+from flask import Flask, request, jsonify, render_template_string, redirect, url_for, session
 from openai import OpenAI
 
 # =====================================================
@@ -21,7 +23,10 @@ engine = create_engine(DATABASE_URL or "sqlite:////tmp/drekxus_memory.db", pool_
 DB_READY = False
 
 app = Flask(__name__)
-app.secret_key = os.getenv("APP_SECRET") or os.urandom(32).hex()
+app.secret_key = os.getenv("APP_SECRET")
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SECURE=True, SESSION_COOKIE_SAMESITE="Lax", PERMANENT_SESSION_LIFETIME=43200)
+PASSWORD_HASH = os.getenv("DREKXUS_PASSWORD_HASH", "")
+AUTH_READY = bool(app.secret_key and len(app.secret_key) >= 32 and PASSWORD_HASH)
 
 # Provider keys stay server-side in Vercel Environment Variables.
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
@@ -391,6 +396,75 @@ def requires_approval(message):
     return any(action in text for action in sensitive_actions)
 
 
+
+LOGIN_HTML = """
+<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DREKXUS Secure Login</title><style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;background:#080d18;color:#fff;font-family:Arial,sans-serif}
+main{width:min(100%,420px);padding:28px;background:#101c30;border:1px solid #193d65;border-radius:18px}
+h1{text-align:center;color:#43b8ff;letter-spacing:4px}p{color:#9cb3ca;line-height:1.5}
+input,button{width:100%;padding:14px;margin-top:12px;border-radius:9px;border:1px solid #31547a;background:#091322;color:#fff;font-size:16px}
+button{background:#087fc4;border:0;font-weight:bold}.error{color:#ff9b9b}
+</style></head><body><main><h1>DREKXUS</h1><p>Secure owner sign-in</p>
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+<form method="post" action="/login"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<label for="password">Owner password</label><input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+<button type="submit">UNLOCK DREKXUS</button></form></main></body></html>
+"""
+
+def new_csrf_token():
+    token = session.get("_csrf")
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session["_csrf"] = token
+    return token
+
+@app.before_request
+def enforce_owner_authentication():
+    if not AUTH_READY:
+        return jsonify({"error": "Security is not configured. Set APP_SECRET and DREKXUS_PASSWORD_HASH in Vercel, then redeploy."}), 503
+    if request.endpoint in {"login", "logout"}:
+        return None
+    if not session.get("authenticated"):
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "Authentication required."}), 401
+        return redirect(url_for("login"))
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        supplied = request.headers.get("X-CSRF-Token") or request.form.get("csrf_token", "")
+        expected = session.get("_csrf", "")
+        if not expected or not secrets.compare_digest(str(supplied), str(expected)):
+            return jsonify({"error": "CSRF validation failed."}), 403
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if not AUTH_READY:
+        return jsonify({"error": "Set APP_SECRET and DREKXUS_PASSWORD_HASH in Vercel Environment Variables, then redeploy."}), 503
+    if session.get("authenticated"):
+        return redirect(url_for("home"))
+    token = new_csrf_token()
+    error = None
+    if request.method == "POST":
+        if not secrets.compare_digest(str(request.form.get("csrf_token", "")), str(token)):
+            error = "Session expired. Refresh and try again."
+        else:
+            try:
+                valid = check_password_hash(PASSWORD_HASH, request.form.get("password", ""))
+            except (ValueError, TypeError):
+                valid = False
+            if valid:
+                session.clear()
+                session.permanent = True
+                session["authenticated"] = True
+                new_csrf_token()
+                return redirect(url_for("home"))
+            error = "Incorrect password."
+    return render_template_string(LOGIN_HTML, csrf_token=token, error=error)
+
+@app.route("/logout", methods=["POST"])
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
+
 # =====================================================
 # MOBILE DASHBOARD
 # =====================================================
@@ -501,6 +575,10 @@ button:disabled {
     <div>UNIFIED INTELLIGENCE NETWORK</div>
     <p class="status">● CENTRAL SYSTEM ONLINE</p>
     <div class="small">Master Intelligence Interface</div>
+    <form method="post" action="/logout" style="margin-top:10px">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" style="width:auto;padding:8px 14px">LOCK / SIGN OUT</button>
+    </form>
 </header>
 
 <h3>Specialist Departments</h3>
@@ -542,6 +620,7 @@ button:disabled {
 </div>
 
 <script>
+const csrfToken = {{ csrf_token|tojson }};
 async function sendMessage() {
     const message = document.getElementById("message").value;
     const provider = document.getElementById("provider").value;
@@ -561,7 +640,7 @@ async function sendMessage() {
     try {
         const response = await fetch("/api/chat", {
             method: "POST",
-            headers: {"Content-Type": "application/json"},
+            headers: {"Content-Type": "application/json", "X-CSRF-Token": csrfToken},
             body: JSON.stringify({message, department, provider})
         });
 
@@ -588,7 +667,7 @@ async function sendMessage() {
 
 @app.route("/")
 def home():
-    return render_template_string(HTML, agents=AGENTS)
+    return render_template_string(HTML, agents=AGENTS, csrf_token=new_csrf_token())
 
 
 @app.route("/api/chat", methods=["POST"])
