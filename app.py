@@ -254,29 +254,27 @@ KEYWORDS = {
 }
 
 
+def department_matches(message, limit=3):
+    """Return the strongest matching specialist departments, in priority order."""
+    normalized = message.lower()
+    scores = {
+        department: sum(1 for word in words if word in normalized)
+        for department, words in KEYWORDS.items()
+    }
+    ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)
+    return [key for key, score in ranked if score > 0][:limit]
+
+
 def select_department(message):
-    text = message.lower()
-
-    scores = {}
-
-    for department, words in KEYWORDS.items():
-        scores[department] = sum(
-            1 for word in words if word in text
-        )
-
-    best = max(scores, key=scores.get)
-
-    if scores[best] == 0:
-        return "central"
-
-    return best
+    matches = department_matches(message, limit=1)
+    return matches[0] if matches else "central"
 
 
 # =====================================================
 # AI ENGINE
 # =====================================================
 
-def run_agent(message, department="central", image_data=None):
+def run_agent(message, department="central", image_data=None, extra_context=None):
 
     if department not in AGENTS:
         department = "central"
@@ -320,6 +318,9 @@ SPECIALIST INSTRUCTIONS:
 
 MEMORY FROM PREVIOUS CONVERSATIONS:
 {memory_context}
+
+CENTRAL COORDINATION NOTES:
+{extra_context or "No additional specialist reports supplied."}
 
 IMPORTANT OPERATING RULES:
 - Do not fabricate facts, research or test results.
@@ -564,7 +565,7 @@ button:disabled {
 <header>
     <h1>DREKXUS</h1>
     <div>UNIFIED INTELLIGENCE NETWORK</div>
-    <p class="status">● CENTRAL SYSTEM ONLINE</p>
+    <p class="status" id="systemStatus">● DASHBOARD ONLINE · CHECKING SERVICES...</p>
     <div class="small">Master Intelligence Interface</div>
     <form method="post" action="/logout" style="margin-top:10px">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -616,6 +617,22 @@ button:disabled {
 <script>
 const csrfToken = {{ csrf_token|tojson }};
 let selectedImage = null;
+
+fetch("/api/status")
+  .then(response => response.json())
+  .then(data => {
+    const status = document.getElementById("systemStatus");
+    if (!status) return;
+    const parts = [
+      data.providers && data.providers.gemini && data.providers.gemini.connected ? "Gemini connected" : "Gemini needs setup",
+      data.database_connected ? (data.memory_persistent ? "persistent memory connected" : "temporary memory only") : "database unavailable"
+    ];
+    status.textContent = "● " + parts.join(" · ");
+  })
+  .catch(() => {
+    const status = document.getElementById("systemStatus");
+    if (status) status.textContent = "● DASHBOARD ONLINE · SERVICE STATUS UNAVAILABLE";
+  });
 let speechEnabled = true;
 let recognition = null;
 
@@ -735,11 +752,7 @@ def chat():
     if department not in AGENTS:
         department = "central"
 
-    # Automatic department selection when Central is selected.
-    if department == "central":
-        department = select_department(message)
-
-    # Guardian approval check.
+    # Guardian approval check happens before any AI processing.
     if requires_approval(message):
         return jsonify({
             "answer": (
@@ -751,18 +764,52 @@ def chat():
         })
 
     try:
-        answer = run_agent(message or "Please analyze the attached image.", department, image_data=image_data)
+        # Central Intelligence coordinates up to three relevant specialists,
+        # then synthesizes their reports into one integrated answer.
+        departments_used = []
+        if department == "central":
+            matches = department_matches(message, limit=3)
+            if matches:
+                specialist_reports = []
+                for index, specialist in enumerate(matches):
+                    report = run_agent(
+                        message or "Please analyze the attached image.",
+                        specialist,
+                        image_data=image_data if index == 0 else None
+                    )
+                    departments_used.append(specialist)
+                    specialist_reports.append(
+                        f"\\n--- {AGENTS[specialist]['name']} report ---\\n{report}"
+                    )
+                coordination_notes = (
+                    "You are the Central Intelligence coordinator. Review the specialist "
+                    "reports below, resolve disagreements, identify gaps, and deliver one "
+                    "clear integrated answer. Do not claim that a specialist performed "
+                    "tests or external actions unless its report explicitly confirms it.\\n"
+                    + "\\n".join(specialist_reports)
+                )
+                answer = run_agent(
+                    message or "Please analyze the attached image.",
+                    "central",
+                    extra_context=coordination_notes
+                )
+            else:
+                answer = run_agent(message or "Please analyze the attached image.", "central", image_data=image_data)
+                departments_used = ["central"]
+        else:
+            answer = run_agent(message or "Please analyze the attached image.", department, image_data=image_data)
+            departments_used = [department]
 
         return jsonify({
             "answer": answer,
             "department": department,
             "department_name": AGENTS[department]["name"],
+            "departments_used": departments_used,
             "provider": "gemini"
         })
 
-    except Exception as error:
+    except Exception:
         app.logger.exception("DREKXUS request failed")
-
         return jsonify({
             "error": "DREKXUS encountered an error. Check server logs."
         }), 500
@@ -773,6 +820,12 @@ def status():
     return jsonify({
         "system": APP_NAME,
         "status": "online",
+        "system_health": {
+            "gemini_configured": gemini_client is not None,
+            "owner_auth_configured": AUTH_READY,
+            "database_connected": initialize_database(),
+            "persistent_memory": PERSISTENT_DB
+        },
         "cloud_ai_connected": gemini_client is not None,
         "departments": list(AGENTS.keys()),
         "providers": {
