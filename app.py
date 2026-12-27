@@ -752,44 +752,7 @@ def chat():
     if department not in AGENTS:
         department = "central"
 
-    # Central Intelligence coordinates the best-matched specialists, then synthesizes
-    # their reports. A directly selected specialist remains focused on its own domain.
-    departments_used = []
-    if department == "central":
-        matches = department_matches(message, limit=3)
-        if matches:
-            specialist_reports = []
-            for index, specialist in enumerate(matches):
-                report = run_agent(
-                    message,
-                    specialist,
-                    image_data=image_data if index == 0 else None
-                )
-                departments_used.append(specialist)
-                specialist_reports.append(
-                    f"\n--- {AGENTS[specialist]['name']} report ---\n{report}"
-                )
-            coordination_notes = (
-                "You are the Central Intelligence coordinator. Review the specialist "
-                "reports below, resolve disagreements, identify gaps, and deliver one "
-                "clear integrated answer. Do not claim that a specialist performed "
-                "tests or external actions unless its report explicitly confirms it.\n"
-                + "\n".join(specialist_reports)
-            )
-            answer = run_agent(
-                message,
-                "central",
-                image_data=image_data if not specialist_reports else None,
-                extra_context=coordination_notes
-            )
-        else:
-            answer = run_agent(message, "central", image_data=image_data)
-            departments_used = ["central"]
-    else:
-        answer = run_agent(message, department, image_data=image_data)
-        departments_used = [department]
-
-    # Guardian approval check.
+    # Guardian approval check happens before any AI processing.
     if requires_approval(message):
         return jsonify({
             "answer": (
@@ -801,11 +764,41 @@ def chat():
         })
 
     try:
-        # The central route may already have coordinated specialist reports above.
+        # Central Intelligence coordinates up to three relevant specialists,
+        # then synthesizes their reports into one integrated answer.
+        departments_used = []
         if department == "central":
-            pass
+            matches = department_matches(message, limit=3)
+            if matches:
+                specialist_reports = []
+                for index, specialist in enumerate(matches):
+                    report = run_agent(
+                        message or "Please analyze the attached image.",
+                        specialist,
+                        image_data=image_data if index == 0 else None
+                    )
+                    departments_used.append(specialist)
+                    specialist_reports.append(
+                        f"\\n--- {AGENTS[specialist]['name']} report ---\\n{report}"
+                    )
+                coordination_notes = (
+                    "You are the Central Intelligence coordinator. Review the specialist "
+                    "reports below, resolve disagreements, identify gaps, and deliver one "
+                    "clear integrated answer. Do not claim that a specialist performed "
+                    "tests or external actions unless its report explicitly confirms it.\\n"
+                    + "\\n".join(specialist_reports)
+                )
+                answer = run_agent(
+                    message or "Please analyze the attached image.",
+                    "central",
+                    extra_context=coordination_notes
+                )
+            else:
+                answer = run_agent(message or "Please analyze the attached image.", "central", image_data=image_data)
+                departments_used = ["central"]
         else:
             answer = run_agent(message or "Please analyze the attached image.", department, image_data=image_data)
+            departments_used = [department]
 
         return jsonify({
             "answer": answer,
@@ -815,9 +808,8 @@ def chat():
             "provider": "gemini"
         })
 
-    except Exception as error:
+    except Exception:
         app.logger.exception("DREKXUS request failed")
-
         return jsonify({
             "error": "DREKXUS encountered an error. Check server logs."
         }), 500
