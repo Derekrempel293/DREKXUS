@@ -276,7 +276,7 @@ def select_department(message):
 # AI ENGINE
 # =====================================================
 
-def run_agent(message, department="central"):
+def run_agent(message, department="central", image_data=None):
 
     if department not in AGENTS:
         department = "central"
@@ -334,11 +334,17 @@ IMPORTANT OPERATING RULES:
     answer = None
     for model_name in dict.fromkeys(preferred_models):
         try:
+            user_content = message
+            if image_data:
+                user_content = [
+                    {"type": "text", "text": message or "Please describe and analyze this image."},
+                    {"type": "image_url", "image_url": {"url": image_data}},
+                ]
             response = active_client.chat.completions.create(
                 model=model_name,
                 messages=[
                     dict(role="system", content=instructions),
-                    dict(role="user", content=message),
+                    dict(role="user", content=user_content),
                 ],
             )
             answer = (response.choices[0].message.content or "").strip()
@@ -535,6 +541,9 @@ button {
 button:disabled {
     opacity: .5;
 }
+.media-tools { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; }
+.media-button, .secondary { display:flex; align-items:center; justify-content:center; text-align:center; padding:12px 8px; border:1px solid #31547a; border-radius:9px; background:#14243a; color:#d8eaff; font-size:13px; font-weight:bold; cursor:pointer; }
+#photoStatus { margin-top:8px; min-height:18px; }
 
 #answer {
     white-space: pre-wrap;
@@ -587,7 +596,15 @@ button:disabled {
     </select>
 
     <textarea id="message"
-    placeholder="What would you like DREKXUS to do?"></textarea>
+    placeholder="Type a message or use the microphone..."></textarea>
+
+    <div class="media-tools">
+      <label class="media-button" for="photo">📷 ADD PHOTO / CAMERA</label>
+      <input id="photo" type="file" accept="image/*" capture="environment" hidden>
+      <button type="button" id="mic" class="secondary" onclick="toggleVoice()">🎙️ SPEAK</button>
+      <button type="button" id="speak" class="secondary" onclick="toggleSpeech()">🔊 READ ANSWER: ON</button>
+    </div>
+    <div id="photoStatus" class="small">No photo attached. Microphone uses browser speech recognition when supported.</div>
 
     <button id="send" onclick="sendMessage()">
         SEND COMMAND
@@ -598,14 +615,59 @@ button:disabled {
 
 <script>
 const csrfToken = {{ csrf_token|tojson }};
+let selectedImage = null;
+let speechEnabled = true;
+let recognition = null;
+
+document.getElementById("photo").addEventListener("change", event => {
+    const file = event.target.files && event.target.files[0];
+    const status = document.getElementById("photoStatus");
+    if (!file) { selectedImage = null; status.textContent = "No photo attached."; return; }
+    if (!file.type.startsWith("image/")) { status.textContent = "Choose an image file."; return; }
+    if (file.size > 5 * 1024 * 1024) { selectedImage = null; status.textContent = "Image must be under 5 MB."; event.target.value = ""; return; }
+    const reader = new FileReader();
+    reader.onload = () => { selectedImage = reader.result; status.textContent = "Photo attached: " + file.name; };
+    reader.onerror = () => { selectedImage = null; status.textContent = "Could not read this photo."; };
+    reader.readAsDataURL(file);
+});
+
+function toggleVoice() {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const mic = document.getElementById("mic");
+    if (!SpeechRecognition) {
+        document.getElementById("answer").textContent = "Voice input is not supported in this browser. Try Chrome on Android.";
+        return;
+    }
+    if (recognition) { recognition.stop(); recognition = null; mic.textContent = "🎙️ SPEAK"; return; }
+    recognition = new SpeechRecognition();
+    recognition.lang = navigator.language || "en-CA";
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+    recognition.onresult = event => {
+        const spoken = event.results[0][0].transcript;
+        const box = document.getElementById("message");
+        box.value = (box.value ? box.value + " " : "") + spoken;
+    };
+    recognition.onerror = () => { document.getElementById("answer").textContent = "Microphone input failed. Check browser microphone permission."; };
+    recognition.onend = () => { recognition = null; mic.textContent = "🎙️ SPEAK"; };
+    mic.textContent = "LISTENING...";
+    recognition.start();
+}
+
+function toggleSpeech() {
+    speechEnabled = !speechEnabled;
+    document.getElementById("speak").textContent = speechEnabled ? "🔊 READ ANSWER: ON" : "🔇 READ ANSWER: OFF";
+    if (!speechEnabled && window.speechSynthesis) window.speechSynthesis.cancel();
+}
+
 async function sendMessage() {
     const message = document.getElementById("message").value;
     const department = document.getElementById("department").value;
     const answer = document.getElementById("answer");
     const button = document.getElementById("send");
 
-    if (!message.trim()) {
-        answer.textContent = "Enter a command first.";
+    if (!message.trim() && !selectedImage) {
+        answer.textContent = "Type a command or attach a photo first.";
         return;
     }
 
@@ -617,13 +679,16 @@ async function sendMessage() {
         const response = await fetch("/api/chat", {
             method: "POST",
             headers: {"Content-Type": "application/json", "X-CSRF-Token": csrfToken},
-            body: JSON.stringify({message, department})
+            body: JSON.stringify({message, department, image: selectedImage})
         });
-
         const data = await response.json();
-
         answer.textContent = data.answer || data.error || "No response.";
-
+        if (data.answer && speechEnabled && window.speechSynthesis) {
+            window.speechSynthesis.cancel();
+            const utterance = new SpeechSynthesisUtterance(data.answer);
+            utterance.lang = navigator.language || "en-CA";
+            window.speechSynthesis.speak(utterance);
+        }
     } catch (error) {
         answer.textContent = "Connection error. Try again.";
     }
@@ -652,10 +717,17 @@ def chat():
     data = request.get_json(silent=True) or {}
 
     message = str(data.get("message", "")).strip()
+    image_data = data.get("image")
     department = str(data.get("department", "central"))
 
-    if not message:
-        return jsonify({"error": "A message is required."}), 400
+    if image_data is not None:
+        if not isinstance(image_data, str) or len(image_data) > 7_000_000:
+            return jsonify({"error": "Image is too large. Please choose an image under 5 MB."}), 413
+        if not image_data.startswith(("data:image/jpeg;base64,", "data:image/png;base64,", "data:image/webp;base64,", "data:image/gif;base64,")):
+            return jsonify({"error": "Unsupported image. Use JPG, PNG, WEBP or GIF."}), 400
+
+    if not message and not image_data:
+        return jsonify({"error": "Enter a message or attach a photo."}), 400
 
     if len(message) > 12000:
         return jsonify({"error": "Message is too long."}), 400
@@ -679,7 +751,7 @@ def chat():
         })
 
     try:
-        answer = run_agent(message, department)
+        answer = run_agent(message or "Please analyze the attached image.", department, image_data=image_data)
 
         return jsonify({
             "answer": answer,
