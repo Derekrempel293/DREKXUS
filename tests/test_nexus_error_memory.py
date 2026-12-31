@@ -56,5 +56,42 @@ class ErrorMemoryTests(unittest.TestCase):
         self.assertEqual(len(repeat["active_prevention_rules"]), 1)
 
 
+    def test_unverified_lesson_cannot_be_used_as_prompt_context(self):
+        incident = errors.record_error(
+            self.engine, component="provider.chat_completion",
+            error_type="TimeoutError", message="provider timeout"
+        )
+        errors.resolve_error(
+            self.engine, incident_id=incident["incident_id"],
+            title="Retry safely", root_cause="Transient provider delay",
+            verified_fix="Bounded retry", prevention_rule="Retry transient failures with a strict attempt limit",
+            regression_test_ref="tests/test_provider.py::test_retry_limit",
+            verified=False,
+        )
+        context = errors.verified_prevention_context(
+            self.engine, component="provider.chat_completion"
+        )
+        self.assertIn("No verified prevention rules", context)
+        self.assertNotIn("Bounded retry", context)
+
+    def test_verified_rules_are_formatted_and_bounded(self):
+        incident = errors.record_error(
+            self.engine, component="provider.chat_completion",
+            error_type="TimeoutError", message="provider timeout"
+        )
+        errors.resolve_error(
+            self.engine, incident_id=incident["incident_id"],
+            title="Retry safely", root_cause="Transient provider delay",
+            verified_fix="Bounded retry", prevention_rule="Retry transient failures with a strict attempt limit",
+            regression_test_ref="tests/test_provider.py::test_retry_limit",
+            verified=True,
+        )
+        context = errors.verified_prevention_context(
+            self.engine, component="provider.chat_completion", max_chars=80
+        )
+        self.assertIn("Retry transient failures", context)
+        self.assertLessEqual(len(context), 80)
+
+
 if __name__ == "__main__":
     unittest.main()
