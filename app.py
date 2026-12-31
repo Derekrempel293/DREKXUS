@@ -1,7 +1,7 @@
 import os
 import secrets
 from werkzeug.security import check_password_hash
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, text, select
 from datetime import datetime
 from flask import Flask, request, jsonify, render_template_string, redirect, url_for, session
 from openai import OpenAI
@@ -524,12 +524,12 @@ def run_collaboration_network(message, image_data=None):
 
 def requires_approval(message):
     sensitive_actions = [
-        "delete all files",
-        "transfer money",
-        "send payment",
-        "publish automatically",
-        "access someone else's account",
-        "erase database"
+        "delete all files", "delete database", "erase database",
+        "transfer money", "send payment", "make a purchase",
+        "publish automatically", "publish to production", "deploy to production",
+        "change production", "access someone else's account",
+        "grant access", "change permissions", "revoke access",
+        "send email", "send message externally", "post publicly",
     ]
 
     text = message.lower()
@@ -976,6 +976,68 @@ def status():
         "memory_persistent": PERSISTENT_DB,
         "memory_count": count_memory(),
         "memory": "Neon Postgres (persistent)" if PERSISTENT_DB else "SQLite /tmp fallback (not persistent)"
+    })
+
+
+
+
+@app.route("/api/tasks", methods=["POST"])
+def create_background_task():
+    """Queue an owner-requested background task for the separate worker."""
+    data = request.get_json(silent=True) or {}
+    description = str(data.get("description", "")).strip()
+    title = str(data.get("title", "")).strip() or description[:100]
+    if not description:
+        return jsonify({"error": "A task description is required."}), 400
+    if len(description) > 12000 or len(title) > 240:
+        return jsonify({"error": "Task title or description is too long."}), 413
+
+    capabilities = data.get("required_capabilities", ["general"])
+    if not isinstance(capabilities, list) or len(capabilities) > 8:
+        return jsonify({"error": "Capabilities must be a list of at most eight items."}), 400
+    safe_capabilities = []
+    for item in capabilities:
+        if not isinstance(item, str) or not item.strip() or len(item) > 80:
+            return jsonify({"error": "Each capability must be a short text value."}), 400
+        safe_capabilities.append(item.strip().lower())
+
+    approval_required = requires_approval(description)
+    task_id = nexus_network.enqueue_task(
+        engine,
+        title=title,
+        description=description,
+        required_capabilities=safe_capabilities,
+        created_by="owner_session",
+        requires_approval=approval_required,
+    )
+    return jsonify({
+        "task_id": task_id,
+        "status": "awaiting_approval" if approval_required else "queued",
+        "requires_approval": approval_required,
+        "message": (
+            "This task is queued for the background worker."
+            if not approval_required
+            else "This task is held for owner approval and will not execute yet."
+        ),
+    }), 202
+
+
+@app.route("/api/tasks/<task_id>", methods=["GET"])
+def background_task_status(task_id):
+    with engine.connect() as db:
+        task = db.execute(
+            select(nexus_network.tasks).where(nexus_network.tasks.c.task_id == task_id)
+        ).mappings().first()
+    if task is None:
+        return jsonify({"error": "Task not found."}), 404
+    return jsonify({
+        "task_id": task["task_id"],
+        "title": task["title"],
+        "status": task["status"],
+        "requires_approval": task["requires_approval"],
+        "result": task["result"],
+        "created_at": task["created_at"].isoformat() if task["created_at"] else None,
+        "updated_at": task["updated_at"].isoformat() if task["updated_at"] else None,
     })
 
 
