@@ -18,7 +18,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import Column, DateTime, Integer, MetaData, String, Table, select, update
+from sqlalchemy import Column, DateTime, Integer, MetaData, String, Table, func, select, update
 from sqlalchemy.engine import Engine
 
 import nexus_connectors
@@ -55,6 +55,13 @@ heartbeats = Table(
     Column("status", String(24), nullable=False),
     Column("last_seen_at", DateTime(timezone=True), nullable=False),
 )
+
+rotation_state = Table(
+    "nexus_worker_rotation", metadata,
+    Column("worker_id", String(120), primary_key=True),
+    Column("next_queue", String(16), nullable=False),
+)
+
 
 
 def utcnow() -> datetime:
@@ -523,14 +530,34 @@ def process_task_one(
 
 
 
+def process_next_work(engine: Engine) -> dict[str, Any]:
+    """Alternate fairly between internal tasks and external peer messages."""
+    worker_id = os.getenv("NEXUS_WORKER_ID", "worker-1")[:120]
+    with engine.begin() as conn:
+        row = conn.execute(
+            select(rotation_state.c.next_queue).where(rotation_state.c.worker_id == worker_id)
+        ).first()
+        if row is None:
+            first_kind = "task"
+            conn.execute(rotation_state.insert().values(worker_id=worker_id, next_queue="message"))
+        else:
+            first_kind = row.next_queue
+            conn.execute(update(rotation_state).where(
+                rotation_state.c.worker_id == worker_id
+            ).values(next_queue="message" if first_kind == "task" else "task"))
+    first = process_task_one(engine) if first_kind == "task" else process_one(engine)
+    if first.get("status") not in {"idle", "busy"}:
+        return first
+    second = process_one(engine) if first_kind == "task" else process_task_one(engine)
+    return second if second.get("status") not in {"idle", "busy"} else first
+
+
 def process_batch(engine: Engine, *, batch_size: int = 10) -> list[dict[str, Any]]:
     """Process a bounded batch for scheduled runners; never spin indefinitely."""
     results = []
     safe_size = max(1, min(int(batch_size), 25))
     for _ in range(safe_size):
-        result = process_task_one(engine)
-        if result["status"] == "idle":
-            result = process_one(engine)
+        result = process_next_work(engine)
         if result["status"] in {"idle", "busy"}:
             break
         results.append(result)
@@ -562,8 +589,7 @@ def main() -> None:
     initialize(engine)
     if args.once:
         write_heartbeat(engine)
-        task_result = process_task_one(engine)
-        print(task_result if task_result["status"] != "idle" else process_one(engine), flush=True)
+        print(process_next_work(engine), flush=True)
         return
     if args.batch_size > 1:
         write_heartbeat(engine)
@@ -574,9 +600,7 @@ def main() -> None:
     while True:
         try:
             write_heartbeat(engine)
-            result = process_task_one(engine)
-            if result["status"] == "idle":
-                result = process_one(engine)
+            result = process_next_work(engine)
             if result["status"] in {"idle", "busy"}:
                 time.sleep(delay)
             else:
