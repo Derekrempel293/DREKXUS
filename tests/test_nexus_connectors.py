@@ -47,6 +47,8 @@ class NexusConnectorTests(unittest.TestCase):
         self.assertEqual(request.get_header("Authorization"), "Bearer test-only-token")
         payload = json.loads(request.data.decode("utf-8"))
         self.assertEqual(payload["protocol"], "nexus-a2a/1")
+        self.assertEqual(payload["sender"], "DREKXUS")
+        self.assertEqual(payload["message_type"], "peer_task")
         self.assertEqual(payload["conversation_id"], "conversation-123")
         self.assertEqual(payload["task"], "Research this")
 
