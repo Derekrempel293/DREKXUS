@@ -633,7 +633,7 @@ def new_csrf_token():
 @app.before_request
 def enforce_owner_authentication():
     # External agents authenticate with their own per-agent bearer token.
-    if request.endpoint == "external_agent_inbox":
+    if request.endpoint in {"external_agent_inbox", "external_agent_message_status"}:
         return None
     if not AUTH_READY:
         return jsonify({"error": "Security is not configured. Set APP_SECRET and DREKXUS_PASSWORD_HASH in Vercel, then redeploy."}), 503
