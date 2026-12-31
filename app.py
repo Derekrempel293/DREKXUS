@@ -447,7 +447,7 @@ def run_collaboration_network(message, image_data=None):
 
     for index, agent_id in enumerate(specialist_ids):
         shared_reports = "\\n\\n".join(
-            f"PEER REPORT — {AGENTS[item['agent']]['name']}:\\n{item['report']}"
+            f"PEER REPORT — {AGENTS.get(item['agent'], {}).get('name', item['agent'])}:\\n{item['report']}"
             for item in reports
         )
         peer_context = (
@@ -509,7 +509,7 @@ def run_collaboration_network(message, image_data=None):
         "their findings, explicitly reconcile disagreements, distinguish verified facts "
         "from proposals, and identify unresolved questions.\\n\\n"
         + "\\n\\n".join(
-            f"--- {AGENTS[item['agent']]['name']} ---\\n{item['report']}"
+            f"--- {AGENTS.get(item['agent'], {}).get('name', item['agent'])} ---\\n{item['report']}"
             for item in reports
         )
     )
