@@ -1,5 +1,6 @@
 import os
 import secrets
+from concurrent.futures import ThreadPoolExecutor
 from werkzeug.security import check_password_hash
 from sqlalchemy import create_engine, text, select
 from datetime import datetime
@@ -436,35 +437,43 @@ IMPORTANT OPERATING RULES:
 # =====================================================
 
 def run_collaboration_network(message, image_data=None):
-    """Run every internal specialist in sequence, sharing reports as live context."""
+    """Run all specialists in bounded parallel waves with shared peer review."""
     if not gemini_client:
         return run_agent(message, "central", image_data=image_data), [], 0
 
     conversation_id = str(uuid.uuid4())
-    specialist_ids = [agent_id for agent_id in AGENTS if agent_id != "central"] + [item["agent_id"] for item in nexus_connectors.configured_external_agents()]
+    specialist_ids = (
+        [agent_id for agent_id in AGENTS if agent_id != "central"]
+        + [item["agent_id"] for item in nexus_connectors.configured_external_agents()]
+    )
     reports = []
     message_count = 0
 
-    for index, agent_id in enumerate(specialist_ids):
+    for batch_start in range(0, len(specialist_ids), 3):
+        batch = specialist_ids[batch_start:batch_start + 3]
         shared_reports = "\\n\\n".join(
             f"PEER REPORT — {AGENTS.get(item['agent'], {}).get('name', item['agent'])}:\\n{item['report']}"
             for item in reports
         )
         peer_context = (
-            "NEXUS LIVE PEER-TO-PEER COLLABORATION. You are one specialist in a "
-            "shared multi-agent review. Read earlier reports, correct errors, add "
-            "your own expertise, identify contradictions and state what remains unknown. "
-            "Do not simply repeat earlier work.\\n\\n"
-            + (shared_reports or "You are the first specialist; establish an independent baseline.")
+            "NEXUS PEER REVIEW. You are one specialist in a shared multi-agent review. "
+            "Read reports from earlier waves, correct errors, add your expertise, identify "
+            "contradictions and state what remains unknown. Do not merely repeat prior work. "
+            "Specialists in your current wave are working independently; do not claim to "
+            "have read their reports yet.\\n\\n"
+            + (shared_reports or "You are in the first wave; establish an independent baseline.")
         )
-        if agent_id in AGENTS:
-            report = run_agent(
-                message,
-                agent_id,
-                image_data=image_data if index == 0 else None,
-                extra_context=peer_context,
-            )
-        else:
+
+        def run_specialist(item):
+            index, agent_id = item
+            if agent_id in AGENTS:
+                report = run_agent(
+                    message,
+                    agent_id,
+                    image_data=image_data if index == 0 else None,
+                    extra_context=peer_context,
+                )
+                return agent_id, report
             try:
                 report = nexus_connectors.invoke_external_agent(
                     agent_id,
@@ -486,28 +495,35 @@ def run_collaboration_network(message, image_data=None):
                     )
                 except Exception:
                     app.logger.exception("Could not persist external agent connector error")
-        reports.append({"agent": agent_id, "report": report})
-        if agent_id in AGENTS:
-            save_memory(agent_id, "shared_network_report", report)
-        recipient_id = specialist_ids[index + 1] if index + 1 < len(specialist_ids) else "central"
-        try:
-            nexus_network.publish_message(
-                engine,
-                sender_id=agent_id,
-                recipient_id=recipient_id,
-                message_type="peer_report",
-                payload={"conversation_id": conversation_id, "report": report[:12000]},
-                conversation_id=conversation_id,
-            )
-            message_count += 1
-        except Exception:
-            app.logger.exception("NEXUS could not persist peer message from %s", agent_id)
+            return agent_id, report
+
+        with ThreadPoolExecutor(max_workers=min(3, len(batch))) as executor:
+            batch_reports = list(executor.map(run_specialist, enumerate(batch, start=batch_start)))
+
+        for offset, (agent_id, report) in enumerate(batch_reports):
+            reports.append({"agent": agent_id, "report": report})
+            if agent_id in AGENTS:
+                save_memory(agent_id, "shared_network_report", report)
+            global_index = batch_start + offset
+            recipient_id = specialist_ids[global_index + 1] if global_index + 1 < len(specialist_ids) else "central"
+            try:
+                nexus_network.publish_message(
+                    engine,
+                    sender_id=agent_id,
+                    recipient_id=recipient_id,
+                    message_type="peer_report",
+                    payload={"conversation_id": conversation_id, "report": report[:12000]},
+                    conversation_id=conversation_id,
+                )
+                message_count += 1
+            except Exception:
+                app.logger.exception("NEXUS could not persist peer message from %s", agent_id)
 
     coordination_notes = (
-        "You are Central Intelligence. All internal specialist departments have "
-        "contributed sequentially and could read the earlier peer reports. Synthesize "
-        "their findings, explicitly reconcile disagreements, distinguish verified facts "
-        "from proposals, and identify unresolved questions.\\n\\n"
+        "You are Central Intelligence. All internal specialists and configured external "
+        "agents have contributed in bounded parallel waves. Later waves could read reports "
+        "from earlier waves. Synthesize their findings, reconcile disagreements, distinguish "
+        "verified facts from proposals, and identify unresolved questions.\\n\\n"
         + "\\n\\n".join(
             f"--- {AGENTS.get(item['agent'], {}).get('name', item['agent'])} ---\\n{item['report']}"
             for item in reports
