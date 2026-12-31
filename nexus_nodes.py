@@ -158,3 +158,12 @@ def eligible_nodes(
     return sorted(found, key=lambda item: (
         item["cost_per_hour"], -item["gpu_count"], -item["cpu_cores"], item["node_id"]
     ))
+
+
+def list_nodes(engine: Engine) -> list[dict[str, Any]]:
+    """Return the owner-visible node inventory, including offline registrations."""
+    with engine.connect() as conn:
+        rows = conn.execute(
+            select(nodes).order_by(nodes.c.node_type, nodes.c.node_id)
+        ).mappings().all()
+    return [dict(row) for row in rows]
