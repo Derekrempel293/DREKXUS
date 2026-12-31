@@ -49,6 +49,21 @@ class NexusWorkerTests(unittest.TestCase):
         self.assertEqual(statuses["MUSE"], "delivered")
         self.assertEqual(statuses["internal_logic"], "queued")
 
+    def test_internal_peer_message_is_processed_and_response_persisted(self):
+        message_id = self.queue_message("research")
+        with patch("nexus_worker._run_internal_peer_message", return_value="Independent specialist response") as invoke:
+            result = nexus_worker.process_one(self.engine)
+        self.assertEqual(result["status"], "delivered")
+        self.assertEqual(result["recipient_id"], "research")
+        invoke.assert_called_once()
+        with self.engine.connect() as conn:
+            row = conn.execute(select(nexus_network.messages).where(
+                nexus_network.messages.c.message_id == message_id
+            )).mappings().one()
+        self.assertEqual(row["status"], "delivered")
+        self.assertEqual(row["payload"]["agent_response"], "Independent specialist response")
+        self.assertIn("response_received_at", row["payload"])
+
     def test_failed_delivery_is_queued_for_retry(self):
         message_id = self.queue_message()
         with patch("nexus_connectors.invoke_external_agent", side_effect=RuntimeError("temporary")):
