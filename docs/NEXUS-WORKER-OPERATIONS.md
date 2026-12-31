@@ -1,0 +1,70 @@
+# DREKXUS background worker operations
+
+## What the worker does
+
+The worker is a separate long-running process. It polls the persistent Neon
+Postgres queue and:
+
+- Executes queued, non-approval tasks using the configured Gemini API.
+- Delivers queued messages only to explicitly configured external HTTPS agents.
+- Retries transient failures with bounded exponential backoff.
+- Recovers tasks/messages left in a processing state after a worker interruption.
+- Writes audit events and a heartbeat used by `/api/status`.
+
+The task runner is a reasoning/drafting worker only. It has no browser, shell,
+GitHub, payment, deployment, or account-management tools. It does not execute
+generated code. Tasks requiring approval remain in `awaiting_approval` and are
+not claimed by the worker.
+
+External delivery is at-least-once. A compatible receiver should deduplicate
+requests using the supplied `idempotency_key` (the durable message ID).
+
+## Required server-side environment
+
+- `DATABASE_URL`: Neon Postgres connection string.
+- `GEMINI_API_KEY`: Google Gemini API key.
+- `GEMINI_MODEL`: optional; defaults to the model configured in the worker.
+- `NEXUS_WORKER_ID`: optional unique worker name; defaults to `worker-1`.
+
+For external agents only, also configure:
+
+- `NEXUS_EXTERNAL_AGENTS=MUSE,DINGUS`
+- `NEXUS_AGENT_MUSE_URL` and optional `NEXUS_AGENT_MUSE_TOKEN`
+- `NEXUS_AGENT_DINGUS_URL` and optional `NEXUS_AGENT_DINGUS_TOKEN`
+
+Use real HTTPS endpoints issued by the owners of those agents. Never commit
+tokens or paste them into source code. A configured URL is not proof of a live
+connection; test each integration before relying on it.
+
+## Run locally or on a persistent worker host
+
+Install the repository requirements, set the environment variables, then run:
+
+```bash
+python nexus_worker.py --poll-seconds 15
+```
+
+For a single diagnostic pass:
+
+```bash
+python nexus_worker.py --once
+```
+
+The repository includes `Dockerfile.worker` and a `worker` Procfile entry.
+Configure the host to restart the process automatically after crashes and to
+keep the container running. The web app can remain on Vercel; the worker must
+run as a separate persistent process on a host that supports background
+workers/containers. Vercel serverless functions are not a substitute for this
+continuous worker.
+
+## Health and limitations
+
+The authenticated app's `/api/status` response reports the worker as
+`online`, `stale`, or `offline` using its latest heartbeat. A heartbeat
+only proves the worker loop is alive; it does not prove Gemini or an external
+agent is reachable.
+
+The worker does not self-deploy. Production deployment, publishing, payments,
+permission changes, destructive tasks and external communications remain
+owner-approval actions. Keep a hosting restart policy enabled and monitor
+worker logs, Neon availability and Gemini API usage.
