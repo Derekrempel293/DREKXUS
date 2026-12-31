@@ -1,0 +1,180 @@
+"""DREKXUS NEXUS durable coordination primitives.
+
+This module provides database-backed agent, message, task and audit records.
+It deliberately does not execute arbitrary tools or generated code. Callers must
+authenticate the owner/agent and enforce capability policy before invoking it.
+"""
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timezone
+from typing import Any
+
+from sqlalchemy import (
+    JSON, Boolean, Column, DateTime, Integer, MetaData, String, Table, Text,
+    and_, create_engine, select, update,
+)
+from sqlalchemy.engine import Engine
+
+metadata = MetaData()
+
+agents = Table(
+    "nexus_agents", metadata,
+    Column("agent_id", String(120), primary_key=True),
+    Column("display_name", String(200), nullable=False),
+    Column("provider", String(80), nullable=False),
+    Column("endpoint", Text),
+    Column("capabilities", JSON, nullable=False, default=list),
+    Column("permissions", JSON, nullable=False, default=list),
+    Column("status", String(24), nullable=False, default="registered"),
+    Column("version", String(80)),
+    Column("last_seen_at", DateTime(timezone=True)),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+
+messages = Table(
+    "nexus_messages", metadata,
+    Column("message_id", String(36), primary_key=True),
+    Column("conversation_id", String(36), nullable=False),
+    Column("sender_id", String(120), nullable=False),
+    Column("recipient_id", String(120)),
+    Column("message_type", String(48), nullable=False),
+    Column("payload", JSON, nullable=False),
+    Column("status", String(24), nullable=False, default="queued"),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+
+tasks = Table(
+    "nexus_tasks", metadata,
+    Column("task_id", String(36), primary_key=True),
+    Column("title", String(240), nullable=False),
+    Column("description", Text, nullable=False),
+    Column("required_capabilities", JSON, nullable=False, default=list),
+    Column("assigned_agent_id", String(120)),
+    Column("status", String(24), nullable=False, default="queued"),
+    Column("requires_approval", Boolean, nullable=False, default=False),
+    Column("budget_limit", Integer),
+    Column("result", JSON),
+    Column("created_by", String(120), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+audit_events = Table(
+    "nexus_audit_events", metadata,
+    Column("event_id", String(36), primary_key=True),
+    Column("actor_id", String(120), nullable=False),
+    Column("event_type", String(100), nullable=False),
+    Column("resource_id", String(160)),
+    Column("details", JSON, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def initialize(engine: Engine) -> None:
+    """Create missing coordination tables; production should use migrations."""
+    metadata.create_all(engine)
+
+
+def register_agent(
+    engine: Engine, *, agent_id: str, display_name: str, provider: str,
+    capabilities: list[str], permissions: list[str] | None = None,
+    endpoint: str | None = None, version: str | None = None,
+) -> None:
+    """Register/update an agent. Permission grants must be owner-authorized upstream."""
+    now = utcnow()
+    row = {
+        "agent_id": agent_id, "display_name": display_name, "provider": provider,
+        "endpoint": endpoint, "capabilities": capabilities,
+        "permissions": permissions or [], "status": "registered",
+        "version": version, "last_seen_at": None, "created_at": now,
+    }
+    with engine.begin() as conn:
+        exists = conn.execute(select(agents.c.agent_id).where(agents.c.agent_id == agent_id)).first()
+        if exists:
+            conn.execute(update(agents).where(agents.c.agent_id == agent_id).values(
+                display_name=display_name, provider=provider, endpoint=endpoint,
+                capabilities=capabilities, permissions=permissions or [],
+                version=version, status="registered",
+            ))
+        else:
+            conn.execute(agents.insert().values(**row))
+        conn.execute(audit_events.insert().values(
+            event_id=str(uuid.uuid4()), actor_id="owner_or_authorized_service",
+            event_type="agent.registered", resource_id=agent_id,
+            details={"provider": provider, "capabilities": capabilities},
+            created_at=now,
+        ))
+
+
+def publish_message(
+    engine: Engine, *, sender_id: str, recipient_id: str | None,
+    message_type: str, payload: dict[str, Any],
+    conversation_id: str | None = None,
+) -> str:
+    """Persist a message for a worker to deliver; never sends network traffic itself."""
+    message_id = str(uuid.uuid4())
+    now = utcnow()
+    with engine.begin() as conn:
+        conn.execute(messages.insert().values(
+            message_id=message_id,
+            conversation_id=conversation_id or str(uuid.uuid4()),
+            sender_id=sender_id, recipient_id=recipient_id,
+            message_type=message_type, payload=payload,
+            status="queued", created_at=now,
+        ))
+        conn.execute(audit_events.insert().values(
+            event_id=str(uuid.uuid4()), actor_id=sender_id,
+            event_type="message.queued", resource_id=message_id,
+            details={"recipient_id": recipient_id, "message_type": message_type},
+            created_at=now,
+        ))
+    return message_id
+
+
+def enqueue_task(
+    engine: Engine, *, title: str, description: str,
+    required_capabilities: list[str], created_by: str,
+    requires_approval: bool = False, budget_limit: int | None = None,
+) -> str:
+    """Create a task. Approval-sensitive work remains blocked until explicitly approved."""
+    task_id = str(uuid.uuid4())
+    now = utcnow()
+    with engine.begin() as conn:
+        conn.execute(tasks.insert().values(
+            task_id=task_id, title=title, description=description,
+            required_capabilities=required_capabilities,
+            assigned_agent_id=None,
+            status="awaiting_approval" if requires_approval else "queued",
+            requires_approval=requires_approval, budget_limit=budget_limit,
+            result=None, created_by=created_by, created_at=now, updated_at=now,
+        ))
+        conn.execute(audit_events.insert().values(
+            event_id=str(uuid.uuid4()), actor_id=created_by,
+            event_type="task.created", resource_id=task_id,
+            details={"requires_approval": requires_approval,
+                     "required_capabilities": required_capabilities},
+            created_at=now,
+        ))
+    return task_id
+
+
+def list_agents(engine: Engine) -> list[dict[str, Any]]:
+    with engine.connect() as conn:
+        rows = conn.execute(select(agents).order_by(agents.c.created_at)).mappings().all()
+    return [dict(row) for row in rows]
+
+
+def queued_tasks(engine: Engine, limit: int = 50) -> list[dict[str, Any]]:
+    safe_limit = max(1, min(int(limit), 200))
+    with engine.connect() as conn:
+        rows = conn.execute(
+            select(tasks).where(tasks.c.status == "queued")
+            .order_by(tasks.c.created_at).limit(safe_limit)
+        ).mappings().all()
+    return [dict(row) for row in rows]
