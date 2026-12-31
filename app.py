@@ -9,6 +9,8 @@ from flask import Flask, request, jsonify, render_template_string, redirect, url
 from openai import OpenAI
 
 import nexus_error_memory
+import nexus_knowledge
+import nexus_nodes
 import nexus_network
 import nexus_connectors
 import uuid
@@ -238,6 +240,9 @@ Recommend safer alternatives.
     }
 }
 
+# Initialize every department runtime before database registration or worker setup.
+AGENT_RUNTIMES = build_agent_runtimes(AGENTS.keys())
+
 # =====================================================
 # DATABASE — PERSISTENT MEMORY
 # =====================================================
@@ -319,6 +324,8 @@ initialize_database()
 try:
     nexus_error_memory.initialize(engine)
     nexus_network.initialize(engine)
+    nexus_knowledge.initialize(engine)
+    nexus_nodes.initialize(engine)
     for agent_id, agent_config in AGENTS.items():
         nexus_network.register_agent(
             engine,
@@ -377,7 +384,6 @@ def select_department(message):
     return matches[0] if matches else "central"
 
 
-AGENT_RUNTIMES = build_agent_runtimes(AGENTS.keys())
 
 
 # =====================================================
@@ -413,6 +419,18 @@ def run_agent(message, department="central", image_data=None, extra_context=None
         f"{item['department']} {item['role']}: {item['message']}"
         for item in memories
     ])
+    try:
+        shared_items = nexus_knowledge.retrieve_knowledge(
+            engine, query=message, department=department, limit=8
+        )
+        shared_knowledge_context = "\n".join(
+            f"- {item['title']}: {item['content']} "
+            f"(verified by {item['verified_by']}; note: {item['verification_note']})"
+            for item in shared_items
+        )
+    except Exception:
+        app.logger.exception("NEXUS shared knowledge retrieval failed")
+        shared_knowledge_context = ""
 
     instructions = f"""
 You are an independent specialist runtime inside the DREKXUS network.
@@ -427,6 +445,9 @@ SPECIALIST INSTRUCTIONS:
 
 MEMORY FROM PREVIOUS CONVERSATIONS:
 {memory_context}
+
+VERIFIED SHARED KNOWLEDGE (may be empty; verify context before relying on it):
+{shared_knowledge_context}
 
 CENTRAL COORDINATION NOTES:
 {extra_context or "No additional specialist reports supplied."}
@@ -1149,6 +1170,125 @@ def status():
     })
 
 
+
+
+@app.route("/api/nodes", methods=["GET", "POST"])
+def resource_nodes_api():
+    """Owner-only resource inventory; registration never provisions or executes a node."""
+    if request.method == "GET":
+        return jsonify({"nodes": nexus_nodes.list_nodes(engine)})
+    data = request.get_json(silent=True) or {}
+    try:
+        nexus_nodes.register_node(
+            engine,
+            node_id=data.get("node_id", ""),
+            display_name=data.get("display_name", ""),
+            node_type=data.get("node_type", ""),
+            provider=data.get("provider", ""),
+            endpoint=data.get("endpoint"),
+            capabilities=data.get("capabilities", []),
+            permissions=data.get("permissions", []),
+            cpu_cores=data.get("cpu_cores", 0),
+            memory_gb=data.get("memory_gb", 0),
+            gpu_count=data.get("gpu_count", 0),
+            gpu_memory_gb=data.get("gpu_memory_gb", 0),
+            cost_per_hour=data.get("cost_per_hour", 0),
+            currency=data.get("currency", "USD"),
+            trust_level="unverified",
+            status="offline",
+        )
+    except (TypeError, ValueError) as error:
+        return jsonify({"error": str(error)}), 400
+    return jsonify({"registered": True, "node_id": str(data.get("node_id", "")).strip(),
+                    "status": "offline", "requires_authenticated_heartbeat": True}), 201
+
+
+@app.route("/api/nodes/<node_id>/heartbeat", methods=["POST"])
+def resource_node_heartbeat(node_id):
+    """Owner-controlled heartbeat for initial bring-up; external node auth is a later adapter."""
+    data = request.get_json(silent=True) or {}
+    status = data.get("status", "online")
+    try:
+        updated = nexus_nodes.heartbeat(engine, node_id=node_id, status=status)
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+    return (jsonify({"heartbeat": True, "status": status}) if updated
+            else (jsonify({"error": "Node not found."}), 404))
+
+
+@app.route("/api/nodes/eligible")
+def eligible_resource_nodes():
+    """Return only fresh nodes that meet the caller's declared constraints."""
+    try:
+        max_cost = float(request.args.get("max_cost_per_hour", "0"))
+        ttl = int(request.args.get("heartbeat_ttl_seconds", "180"))
+        required = [item for item in request.args.get("capabilities", "").split(",") if item]
+        found = nexus_nodes.eligible_nodes(
+            engine,
+            node_type=request.args.get("type"),
+            required_capabilities=required,
+            max_cost_per_hour=max_cost,
+            currency=request.args.get("currency", "USD"),
+            heartbeat_ttl_seconds=ttl,
+        )
+    except (TypeError, ValueError) as error:
+        return jsonify({"error": str(error)}), 400
+    return jsonify({"nodes": found, "count": len(found)})
+
+
+@app.route("/api/knowledge", methods=["GET", "POST"])
+def shared_knowledge_api():
+    """Owner-authenticated shared knowledge search and draft submission."""
+    if request.method == "GET":
+        items = nexus_knowledge.retrieve_knowledge(
+            engine,
+            query=request.args.get("q", ""),
+            department=request.args.get("department"),
+            limit=request.args.get("limit", 20),
+        )
+        return jsonify({"items": items, "count": len(items)})
+    data = request.get_json(silent=True) or {}
+    try:
+        result = nexus_knowledge.submit_knowledge(
+            engine,
+            title=data.get("title", ""),
+            content=data.get("content", ""),
+            source_agent=str(data.get("source_agent", "owner")),
+            provenance=data.get("provenance", {"kind": "owner_submission"}),
+            scope=str(data.get("scope", "global")),
+            confidence=data.get("confidence", 0.5),
+        )
+    except (TypeError, ValueError) as error:
+        return jsonify({"error": str(error)}), 400
+    return jsonify(result), 201 if result["created"] else 200
+
+
+@app.route("/api/knowledge/<knowledge_id>/verify", methods=["POST"])
+def verify_shared_knowledge(knowledge_id):
+    data = request.get_json(silent=True) or {}
+    try:
+        verified = nexus_knowledge.verify_knowledge(
+            engine, knowledge_id=knowledge_id, reviewer_id="owner_session",
+            verification_note=data.get("verification_note", ""),
+        )
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+    return (jsonify({"verified": True}) if verified
+            else (jsonify({"error": "Draft not found or already reviewed."}), 404))
+
+
+@app.route("/api/knowledge/<knowledge_id>/reject", methods=["POST"])
+def reject_shared_knowledge(knowledge_id):
+    data = request.get_json(silent=True) or {}
+    try:
+        rejected = nexus_knowledge.reject_knowledge(
+            engine, knowledge_id=knowledge_id, reviewer_id="owner_session",
+            reason=data.get("reason", ""),
+        )
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+    return (jsonify({"rejected": True}) if rejected
+            else (jsonify({"error": "Draft not found or already reviewed."}), 404))
 
 
 @app.route("/api/tasks", methods=["POST"])

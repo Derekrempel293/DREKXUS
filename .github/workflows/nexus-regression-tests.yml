@@ -2,9 +2,9 @@ name: NEXUS regression tests
 
 on:
   pull_request:
-    branches: [main, master]
+    branches: [main, master, nexus-three-network-foundation]
   push:
-    branches: [nexus-three-network-foundation]
+    branches: [nexus-three-network-foundation, nexus-foundation-hardening]
   workflow_dispatch:
   schedule:
     - cron: "17 5 * * *"
