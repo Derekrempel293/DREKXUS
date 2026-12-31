@@ -1095,6 +1095,8 @@ def status():
         "status": "online",
         "system_health": {
             "gemini_configured": gemini_client is not None,
+            "independent_agent_runtimes": sum(1 for item in AGENT_RUNTIMES.values() if item.get("independent")),
+            "shared_fallback_runtimes": sum(1 for item in AGENT_RUNTIMES.values() if item.get("provider") == "gemini_shared_fallback"),
             "owner_auth_configured": AUTH_READY,
             "database_connected": initialize_database(),
             "persistent_memory": PERSISTENT_DB
@@ -1197,12 +1199,3 @@ def memory_status():
         "memory": "Contents are not exposed publicly; DREKXUS uses them in chat."
     })
 
-
-if __name__ == "__main__":
-    port = int(os.getenv("PORT", 5000))
-
-    app.run(
-        host="0.0.0.0",
-        port=port,
-        debug=False
-    )
