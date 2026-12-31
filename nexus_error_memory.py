@@ -68,7 +68,7 @@ def utcnow() -> datetime:
 def _redact(value: str) -> str:
     """Best-effort secret scrubbing; callers must never submit raw credentials."""
     value = re.sub(r"(?i)(api[_-]?key|token|password|secret)\s*[:=]\s*[^\s,;]+",
-                   r"\\1=[REDACTED]", value)
+                   r"\1=[REDACTED]", value)
     value = re.sub(r"(?i)bearer\s+[a-z0-9._~+/-]+=*", "Bearer [REDACTED]", value)
     return value[:12000]
 
