@@ -32,6 +32,51 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          GEMINI_BASE_URL: ${{ vars.GEMINI_BASE_URL }}
+          AGENT_CENTRAL_API_KEY: ${{ secrets.AGENT_CENTRAL_API_KEY }}
+          AGENT_CENTRAL_MODEL: ${{ vars.AGENT_CENTRAL_MODEL }}
+          AGENT_CENTRAL_PROVIDER: ${{ vars.AGENT_CENTRAL_PROVIDER }}
+          AGENT_CENTRAL_BASE_URL: ${{ vars.AGENT_CENTRAL_BASE_URL }}
+          AGENT_RESEARCH_API_KEY: ${{ secrets.AGENT_RESEARCH_API_KEY }}
+          AGENT_RESEARCH_MODEL: ${{ vars.AGENT_RESEARCH_MODEL }}
+          AGENT_RESEARCH_PROVIDER: ${{ vars.AGENT_RESEARCH_PROVIDER }}
+          AGENT_RESEARCH_BASE_URL: ${{ vars.AGENT_RESEARCH_BASE_URL }}
+          AGENT_LOGIC_API_KEY: ${{ secrets.AGENT_LOGIC_API_KEY }}
+          AGENT_LOGIC_MODEL: ${{ vars.AGENT_LOGIC_MODEL }}
+          AGENT_LOGIC_PROVIDER: ${{ vars.AGENT_LOGIC_PROVIDER }}
+          AGENT_LOGIC_BASE_URL: ${{ vars.AGENT_LOGIC_BASE_URL }}
+          AGENT_CREATOR_API_KEY: ${{ secrets.AGENT_CREATOR_API_KEY }}
+          AGENT_CREATOR_MODEL: ${{ vars.AGENT_CREATOR_MODEL }}
+          AGENT_CREATOR_PROVIDER: ${{ vars.AGENT_CREATOR_PROVIDER }}
+          AGENT_CREATOR_BASE_URL: ${{ vars.AGENT_CREATOR_BASE_URL }}
+          AGENT_CODING_API_KEY: ${{ secrets.AGENT_CODING_API_KEY }}
+          AGENT_CODING_MODEL: ${{ vars.AGENT_CODING_MODEL }}
+          AGENT_CODING_PROVIDER: ${{ vars.AGENT_CODING_PROVIDER }}
+          AGENT_CODING_BASE_URL: ${{ vars.AGENT_CODING_BASE_URL }}
+          AGENT_MUSIC_API_KEY: ${{ secrets.AGENT_MUSIC_API_KEY }}
+          AGENT_MUSIC_MODEL: ${{ vars.AGENT_MUSIC_MODEL }}
+          AGENT_MUSIC_PROVIDER: ${{ vars.AGENT_MUSIC_PROVIDER }}
+          AGENT_MUSIC_BASE_URL: ${{ vars.AGENT_MUSIC_BASE_URL }}
+          AGENT_INVENTIONS_API_KEY: ${{ secrets.AGENT_INVENTIONS_API_KEY }}
+          AGENT_INVENTIONS_MODEL: ${{ vars.AGENT_INVENTIONS_MODEL }}
+          AGENT_INVENTIONS_PROVIDER: ${{ vars.AGENT_INVENTIONS_PROVIDER }}
+          AGENT_INVENTIONS_BASE_URL: ${{ vars.AGENT_INVENTIONS_BASE_URL }}
+          AGENT_ROOFING_API_KEY: ${{ secrets.AGENT_ROOFING_API_KEY }}
+          AGENT_ROOFING_MODEL: ${{ vars.AGENT_ROOFING_MODEL }}
+          AGENT_ROOFING_PROVIDER: ${{ vars.AGENT_ROOFING_PROVIDER }}
+          AGENT_ROOFING_BASE_URL: ${{ vars.AGENT_ROOFING_BASE_URL }}
+          AGENT_SPACE_API_KEY: ${{ secrets.AGENT_SPACE_API_KEY }}
+          AGENT_SPACE_MODEL: ${{ vars.AGENT_SPACE_MODEL }}
+          AGENT_SPACE_PROVIDER: ${{ vars.AGENT_SPACE_PROVIDER }}
+          AGENT_SPACE_BASE_URL: ${{ vars.AGENT_SPACE_BASE_URL }}
+          AGENT_BUSINESS_API_KEY: ${{ secrets.AGENT_BUSINESS_API_KEY }}
+          AGENT_BUSINESS_MODEL: ${{ vars.AGENT_BUSINESS_MODEL }}
+          AGENT_BUSINESS_PROVIDER: ${{ vars.AGENT_BUSINESS_PROVIDER }}
+          AGENT_BUSINESS_BASE_URL: ${{ vars.AGENT_BUSINESS_BASE_URL }}
+          AGENT_GUARDIAN_API_KEY: ${{ secrets.AGENT_GUARDIAN_API_KEY }}
+          AGENT_GUARDIAN_MODEL: ${{ vars.AGENT_GUARDIAN_MODEL }}
+          AGENT_GUARDIAN_PROVIDER: ${{ vars.AGENT_GUARDIAN_PROVIDER }}
+          AGENT_GUARDIAN_BASE_URL: ${{ vars.AGENT_GUARDIAN_BASE_URL }}
           NEXUS_WORKER_ID: github-actions-pulse
           NEXUS_EXTERNAL_AGENTS: ${{ vars.NEXUS_EXTERNAL_AGENTS }}
           NEXUS_AGENT_MUSE_URL: ${{ secrets.NEXUS_AGENT_MUSE_URL }}
@@ -40,5 +85,6 @@ jobs:
           NEXUS_AGENT_DINGUS_TOKEN: ${{ secrets.NEXUS_AGENT_DINGUS_TOKEN }}
         run: |
           test -n "$DATABASE_URL" || (echo "::error::Add DATABASE_URL to repository Actions secrets." && exit 1)
-          test -n "$GEMINI_API_KEY" || (echo "::error::Add GEMINI_API_KEY to repository Actions secrets." && exit 1)
+          # Individual AGENT_* credentials are supported; Gemini is an optional shared fallback.
+          if [ -z "$GEMINI_API_KEY" ] && [ -z "$AGENT_CENTRAL_API_KEY" ] && [ -z "$AGENT_RESEARCH_API_KEY" ] && [ -z "$AGENT_LOGIC_API_KEY" ] && [ -z "$AGENT_CREATOR_API_KEY" ] && [ -z "$AGENT_CODING_API_KEY" ] && [ -z "$AGENT_MUSIC_API_KEY" ] && [ -z "$AGENT_INVENTIONS_API_KEY" ] && [ -z "$AGENT_ROOFING_API_KEY" ] && [ -z "$AGENT_SPACE_API_KEY" ] && [ -z "$AGENT_BUSINESS_API_KEY" ] && [ -z "$AGENT_GUARDIAN_API_KEY" ]; then echo "::error::Configure at least one independent AGENT_*_API_KEY or GEMINI_API_KEY."; exit 1; fi
           python nexus_worker.py --batch-size 3
