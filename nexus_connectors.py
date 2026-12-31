@@ -9,6 +9,7 @@ import json
 import os
 import secrets
 import re
+import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, build_opener, HTTPRedirectHandler
@@ -84,16 +85,33 @@ def invoke_external_agent(
         endpoint, data=json.dumps(payload).encode("utf-8"),
         headers=headers, method="POST",
     )
-    try:
-        opener = build_opener(_NoRedirect())
-        with opener.open(request, timeout=max(3, min(int(timeout_seconds), 30))) as response:
-            raw = response.read(512_000).decode("utf-8", errors="replace")
-    except HTTPError as error:
+    opener = build_opener(_NoRedirect())
+    raw = None
+    last_error = None
+    # Stable idempotency_key lets a receiver deduplicate if a timeout happens
+    # after it has already completed the request.
+    for attempt in range(2):
+        try:
+            with opener.open(request, timeout=max(3, min(int(timeout_seconds), 30))) as response:
+                raw = response.read(512_000).decode("utf-8", errors="replace")
+            break
+        except HTTPError as error:
+            if error.code not in {408, 425, 429, 500, 502, 503, 504} or attempt == 1:
+                raise RuntimeError(
+                    f"External agent {agent_id} returned HTTP {error.code}; redirects are not followed"
+                ) from None
+            last_error = error
+        except (URLError, TimeoutError) as error:
+            last_error = error
+            if attempt == 1:
+                raise RuntimeError(
+                    f"External agent {agent_id} request failed: {type(error).__name__}"
+                ) from None
+        time.sleep(1.5 * (attempt + 1))
+    if raw is None:
         raise RuntimeError(
-            f"External agent {agent_id} returned HTTP {error.code}; redirects are not followed"
-        ) from None
-    except (URLError, TimeoutError) as error:
-        raise RuntimeError(f"External agent {agent_id} request failed: {type(error).__name__}") from None
+            f"External agent {agent_id} request failed: {type(last_error).__name__ if last_error else 'UnknownError'}"
+        )
     try:
         data = json.loads(raw)
         result = data.get("response") or data.get("result") or data.get("message")
