@@ -67,17 +67,17 @@ def utcnow() -> datetime:
 
 def _redact(value: str) -> str:
     """Best-effort secret scrubbing; callers must never submit raw credentials."""
-    value = re.sub(r"(?i)(api[_-]?key|token|password|secret)\\s*[:=]\\s*[^\\s,;]+",
+    value = re.sub(r"(?i)(api[_-]?key|token|password|secret)\s*[:=]\s*[^\s,;]+",
                    r"\\1=[REDACTED]", value)
-    value = re.sub(r"(?i)bearer\\s+[a-z0-9._~+/-]+=*", "Bearer [REDACTED]", value)
+    value = re.sub(r"(?i)bearer\s+[a-z0-9._~+/-]+=*", "Bearer [REDACTED]", value)
     return value[:12000]
 
 def fingerprint_error(component: str, error_type: str, message: str) -> str:
     """Create a stable signature while ignoring common line numbers and UUIDs."""
     normalized = _redact(message).lower()
     normalized = re.sub(r"0x[0-9a-f]+", "0xADDR", normalized)
-    normalized = re.sub(r"\\b[0-9a-f]{8}-[0-9a-f-]{27,}\\b", "UUID", normalized)
-    normalized = re.sub(r":\\d+(?=\\D|$)", ":LINE", normalized)
+    normalized = re.sub(r"\b[0-9a-f]{8}-[0-9a-f-]{27,}\b", "UUID", normalized)
+    normalized = re.sub(r":\d+(?=\\D|$)", ":LINE", normalized)
     basis = "|".join((component.strip().lower(), error_type.strip().lower(), normalized))
     return hashlib.sha256(basis.encode("utf-8")).hexdigest()
 
