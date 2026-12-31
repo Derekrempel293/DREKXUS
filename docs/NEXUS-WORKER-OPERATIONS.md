@@ -11,6 +11,15 @@ Postgres queue and:
 - Recovers tasks/messages left in a processing state after a worker interruption.
 - Writes audit events and a heartbeat used by `/api/status`.
 
+Work distribution is balanced across the two queue classes: the worker persists
+a rotation cursor and alternates between internal tasks and external peer
+messages, falling back to the other queue when the preferred queue is empty.
+Internal tasks are routed to the best matching internal specialist and then to
+the least-assigned eligible specialist. External messages prioritize peers
+with fewer successful deliveries. This balances assignment counts; it does not
+create separate model capacity. Internal departments currently share the same
+Gemini provider and remain subject to its quota and concurrency limits.
+
 The task runner is a reasoning/drafting worker only. It has no browser, shell,
 GitHub, payment, deployment, or account-management tools. It does not execute
 generated code. Tasks requiring approval remain in `awaiting_approval` and are
