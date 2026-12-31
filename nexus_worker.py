@@ -42,6 +42,13 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _as_utc(value: datetime) -> datetime:
+    # SQLite drops timezone metadata even for DateTime(timezone=True).
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 def initialize(engine: Engine) -> None:
     nexus_network.initialize(engine)
     metadata.create_all(engine)
@@ -66,12 +73,11 @@ def recover_stale_claims(
     recovered = 0
     with engine.begin() as conn:
         stale = conn.execute(
-            select(attempts).where(
-                attempts.c.status == "processing",
-                attempts.c.started_at < cutoff,
-            )
+            select(attempts).where(attempts.c.status == "processing")
         ).mappings().all()
         for attempt in stale:
+            if _as_utc(attempt["started_at"]) >= cutoff:
+                continue
             next_status = (
                 "queued" if attempt["attempt_number"] < max_attempts else "failed"
             )
@@ -152,7 +158,7 @@ def process_one(
                 continue
             if previous["finished_at"] is None:
                 continue
-            eligible_at = previous["finished_at"] + timedelta(
+            eligible_at = _as_utc(previous["finished_at"]) + timedelta(
                 seconds=_backoff_seconds(previous["attempt_number"])
             )
             if eligible_at > now:
