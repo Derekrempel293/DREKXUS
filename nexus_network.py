@@ -177,7 +177,7 @@ def select_fair_agent(
     required = {str(item).strip().lower() for item in (required_capabilities or []) if str(item).strip()}
     internal = [
         agent for agent in list_agents(engine)
-        if agent.get("provider") == "gemini_shared_runtime"
+        if agent.get("provider") not in {"owner_configured_https", "unconfigured"}
         and agent.get("status") in {"registered", "online", "active"}
     ]
     if not internal:
