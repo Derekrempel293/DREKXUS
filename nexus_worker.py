@@ -260,7 +260,10 @@ def process_one(
         ))
 
     payload = candidate["payload"] or {}
-    task = payload.get("task") or payload.get("message") or payload.get("content")
+    task = (
+        payload.get("task") or payload.get("message") or payload.get("content")
+        or payload.get("report") or payload.get("response")
+    )
     if not isinstance(task, str):
         task = str(task if task is not None else payload)
     shared_context = payload.get("shared_context", "")
