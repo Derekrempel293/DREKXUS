@@ -54,6 +54,23 @@ def initialize(engine: Engine) -> None:
     metadata.create_all(engine)
 
 
+def write_heartbeat(engine: Engine, status: str = "running") -> None:
+    worker_id = os.getenv("NEXUS_WORKER_ID", "worker-1")[:120]
+    now = utcnow()
+    with engine.begin() as conn:
+        exists = conn.execute(
+            select(heartbeats.c.worker_id).where(heartbeats.c.worker_id == worker_id)
+        ).first()
+        if exists:
+            conn.execute(update(heartbeats).where(
+                heartbeats.c.worker_id == worker_id
+            ).values(status=status, last_seen_at=now))
+        else:
+            conn.execute(heartbeats.insert().values(
+                worker_id=worker_id, status=status, last_seen_at=now
+            ))
+
+
 def _latest_attempt(engine: Engine, message_id: str) -> dict[str, Any] | None:
     with engine.connect() as conn:
         row = conn.execute(
@@ -294,6 +311,7 @@ def main() -> None:
     engine = build_engine()
     initialize(engine)
     if args.once:
+        write_heartbeat(engine)
         task_result = process_task_one(engine)
         print(task_result if task_result["status"] != "idle" else process_one(engine), flush=True)
         return
@@ -301,6 +319,7 @@ def main() -> None:
     delay = max(3, min(args.poll_seconds, 300))
     while True:
         try:
+            write_heartbeat(engine)
             result = process_task_one(engine)
             if result["status"] == "idle":
                 result = process_one(engine)
