@@ -7,6 +7,8 @@ from flask import Flask, request, jsonify, render_template_string, redirect, url
 from openai import OpenAI
 
 import nexus_error_memory
+import nexus_network
+import uuid
 
 # =====================================================
 # DREKXUS AI — CENTRAL INTELLIGENCE
@@ -261,8 +263,19 @@ def log_activity(department, event):
 initialize_database()
 try:
     nexus_error_memory.initialize(engine)
+    nexus_network.initialize(engine)
+    for agent_id, agent_config in AGENTS.items():
+        nexus_network.register_agent(
+            engine,
+            agent_id=agent_id,
+            display_name=agent_config["name"],
+            provider="gemini_shared_runtime",
+            capabilities=[agent_id, "collaboration", "shared_memory"],
+            permissions=["read_shared_reports", "write_own_reports"],
+            version="internal-1",
+        )
 except Exception as error:
-    app.logger.exception("NEXUS error-memory initialization failed: %s", error)
+    app.logger.exception("NEXUS network initialization failed: %s", error)
 
 # =====================================================
 # CENTRAL INTELLIGENCE — DEPARTMENT SELECTION
@@ -404,6 +417,69 @@ IMPORTANT OPERATING RULES:
     log_activity(department, message)
 
     return answer
+
+
+# =====================================================
+# NEXUS INTERNAL AGENT COLLABORATION NETWORK
+# =====================================================
+
+def run_collaboration_network(message, image_data=None):
+    """Run every internal specialist in sequence, sharing reports as live context."""
+    if not gemini_client:
+        return run_agent(message, "central", image_data=image_data), [], 0
+
+    conversation_id = str(uuid.uuid4())
+    specialist_ids = [agent_id for agent_id in AGENTS if agent_id != "central"]
+    reports = []
+    message_count = 0
+
+    for index, agent_id in enumerate(specialist_ids):
+        shared_reports = "\\n\\n".join(
+            f"PEER REPORT — {AGENTS[item['agent']]['name']}:\\n{item['report']}"
+            for item in reports
+        )
+        peer_context = (
+            "NEXUS LIVE PEER-TO-PEER COLLABORATION. You are one specialist in a "
+            "shared multi-agent review. Read earlier reports, correct errors, add "
+            "your own expertise, identify contradictions and state what remains unknown. "
+            "Do not simply repeat earlier work.\\n\\n"
+            + (shared_reports or "You are the first specialist; establish an independent baseline.")
+        )
+        report = run_agent(
+            message,
+            agent_id,
+            image_data=image_data if index == 0 else None,
+            extra_context=peer_context,
+        )
+        reports.append({"agent": agent_id, "report": report})
+        save_memory(agent_id, "shared_network_report", report)
+        recipient_id = specialist_ids[index + 1] if index + 1 < len(specialist_ids) else "central"
+        try:
+            nexus_network.publish_message(
+                engine,
+                sender_id=agent_id,
+                recipient_id=recipient_id,
+                message_type="peer_report",
+                payload={"conversation_id": conversation_id, "report": report[:12000]},
+                conversation_id=conversation_id,
+            )
+            message_count += 1
+        except Exception:
+            app.logger.exception("NEXUS could not persist peer message from %s", agent_id)
+
+    coordination_notes = (
+        "You are Central Intelligence. All internal specialist departments have "
+        "contributed sequentially and could read the earlier peer reports. Synthesize "
+        "their findings, explicitly reconcile disagreements, distinguish verified facts "
+        "from proposals, and identify unresolved questions.\\n\\n"
+        + "\\n\\n".join(
+            f"--- {AGENTS[item['agent']]['name']} ---\\n{item['report']}"
+            for item in reports
+        )
+    )
+    answer = run_agent(message, "central", extra_context=coordination_notes)
+    save_memory("central", "shared_network_synthesis", answer)
+    return answer, [item["agent"] for item in reports], message_count
 
 
 # =====================================================
@@ -804,38 +880,12 @@ def chat():
         })
 
     try:
-        # Central Intelligence coordinates up to three relevant specialists,
-        # then synthesizes their reports into one integrated answer.
-        departments_used = []
+        network_messages = 0
         if department == "central":
-            matches = department_matches(message, limit=3)
-            if matches:
-                specialist_reports = []
-                for index, specialist in enumerate(matches):
-                    report = run_agent(
-                        message or "Please analyze the attached image.",
-                        specialist,
-                        image_data=image_data if index == 0 else None
-                    )
-                    departments_used.append(specialist)
-                    specialist_reports.append(
-                        f"\\n--- {AGENTS[specialist]['name']} report ---\\n{report}"
-                    )
-                coordination_notes = (
-                    "You are the Central Intelligence coordinator. Review the specialist "
-                    "reports below, resolve disagreements, identify gaps, and deliver one "
-                    "clear integrated answer. Do not claim that a specialist performed "
-                    "tests or external actions unless its report explicitly confirms it.\\n"
-                    + "\\n".join(specialist_reports)
-                )
-                answer = run_agent(
-                    message or "Please analyze the attached image.",
-                    "central",
-                    extra_context=coordination_notes
-                )
-            else:
-                answer = run_agent(message or "Please analyze the attached image.", "central", image_data=image_data)
-                departments_used = ["central"]
+            answer, departments_used, network_messages = run_collaboration_network(
+                message or "Please analyze the attached image.",
+                image_data=image_data,
+            )
         else:
             answer = run_agent(message or "Please analyze the attached image.", department, image_data=image_data)
             departments_used = [department]
@@ -845,7 +895,10 @@ def chat():
             "department": department,
             "department_name": AGENTS[department]["name"],
             "departments_used": departments_used,
-            "provider": "gemini"
+            "collaboration_network": department == "central",
+            "peer_messages_persisted": network_messages,
+            "learning_shared": department == "central",
+            "provider": "gemini_shared_runtime"
         })
 
     except Exception:
