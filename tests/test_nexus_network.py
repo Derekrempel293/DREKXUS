@@ -1,6 +1,7 @@
 import json, os, time, unittest
 from unittest.mock import patch
-from sqlalchemy import create_engine\nfrom nexus_network import sign_payload, verify_signature, configured_peers, register_agent, enqueue_task, claim_next_fair_task, complete_task
+from sqlalchemy import create_engine
+from nexus_network import sign_payload, verify_signature, configured_peers, register_agent, enqueue_task, claim_next_fair_task, complete_task
 
 class NetworkBridgeTests(unittest.TestCase):
     def test_signature_round_trip(self):
