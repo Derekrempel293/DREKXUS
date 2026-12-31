@@ -28,6 +28,28 @@ class NexusNetworkTests(unittest.TestCase):
         self.assertEqual({item["agent_id"] for item in agents}, {"research", "logic"})
         self.assertTrue(message_id)
 
+    def test_general_tasks_rotate_to_the_least_assigned_internal_agent(self):
+        nexus_network.register_agent(
+            self.engine, agent_id="research", display_name="Research",
+            provider="gemini_shared_runtime", capabilities=["research"],
+        )
+        nexus_network.register_agent(
+            self.engine, agent_id="logic", display_name="Logic",
+            provider="gemini_shared_runtime", capabilities=["logic"],
+        )
+        first = nexus_network.select_fair_agent(self.engine, ["general"])
+        self.assertEqual(first["agent_id"], "research")
+        nexus_network.enqueue_task(
+            self.engine, title="First", description="First task",
+            required_capabilities=["general"], created_by="owner",
+        )
+        with self.engine.begin() as conn:
+            conn.execute(nexus_network.tasks.update().where(
+                nexus_network.tasks.c.title == "First"
+            ).values(assigned_agent_id=first["agent_id"]))
+        second = nexus_network.select_fair_agent(self.engine, ["general"])
+        self.assertEqual(second["agent_id"], "logic")
+
     def test_approval_required_tasks_are_not_queued_for_execution(self):
         task_id = nexus_network.enqueue_task(
             self.engine, title="Publish", description="Publish content",
