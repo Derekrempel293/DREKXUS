@@ -38,7 +38,7 @@ def configured_external_agents() -> list[dict[str, str]]:
 
 def invoke_external_agent(
     agent_id: str, *, task: str, shared_context: str, conversation_id: str,
-    timeout_seconds: int = 25,
+    timeout_seconds: int = 25, idempotency_key: str | None = None,
 ) -> str:
     """Send a bounded NEXUS A2A-style JSON task to an owner-configured HTTPS endpoint."""
     matches = [item for item in configured_external_agents() if item["agent_id"] == agent_id]
@@ -51,6 +51,7 @@ def invoke_external_agent(
         "protocol": "nexus-a2a/1",
         "conversation_id": conversation_id,
         "recipient": agent_id,
+        "idempotency_key": idempotency_key,
         "task": task[:12000],
         "shared_context": shared_context[:16000],
         "response_format": {"response": "string", "evidence": "array", "uncertainties": "array"},
