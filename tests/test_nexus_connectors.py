@@ -48,7 +48,7 @@ class ConnectorTests(unittest.TestCase):
         self.assertEqual(result["reply"], "Hello from Muse")
         request = opened.call_args.args[0]
         self.assertEqual(request.get_header("Authorization"), "Bearer test-token")
-        self.assertTrue(request.get_header("X-nexus-signature").startswith("sha256="))
+        self.assertTrue(request.headers.get("X-NEXUS-Signature").startswith("sha256="))
         sent = json.loads(request.data.decode())
         self.assertEqual(sent["protocol"], nc.MESSAGE_PROTOCOL)
         self.assertEqual(sent["recipient"], "muse")
