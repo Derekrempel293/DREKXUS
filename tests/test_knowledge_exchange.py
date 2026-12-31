@@ -30,6 +30,26 @@ class SharedKnowledgeExchangeTests(unittest.TestCase):
         self.assertEqual(row["source_verified"], "true")
 
 
+
+    def test_review_requires_pending_item_and_never_activates(self):
+        batch = {"protocol":"nexus-knowledge/1", "batch_id":"review-batch",
+                 "source_system":"NEXUS_AI", "items":[{
+                     "source_id":"review-source", "title":"Review item",
+                     "content":"Incoming knowledge", "tags":[],
+                 }]}
+        exchange.receive_batch(self.engine, batch)
+        with self.engine.connect() as conn:
+            row = conn.execute(select(exchange.shared_inbox)).mappings().one()
+        result = exchange.review_item(
+            self.engine, inbox_id=row["inbox_id"], decision="approved",
+            reviewer="owner", note="Reviewed provenance"
+        )
+        self.assertEqual(result["local_status"], "approved")
+        self.assertFalse(result["activated"])
+        with self.assertRaises(ValueError):
+            exchange.review_item(self.engine, inbox_id=row["inbox_id"],
+                                 decision="rejected", reviewer="owner")
+
     def test_only_verified_local_lessons_are_exported(self):
         error_memory.initialize(self.engine)
         incident = error_memory.record_error(
