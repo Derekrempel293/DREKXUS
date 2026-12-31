@@ -5,6 +5,7 @@ from sqlalchemy import create_engine, text
 from datetime import datetime
 from flask import Flask, request, jsonify, render_template_string, redirect, url_for, session
 from openai import OpenAI
+from nexus_connectors import ConnectorError, connection_status, send_message as send_external_message, verify_agent
 
 # =====================================================
 # DREKXUS AI — CENTRAL INTELLIGENCE
@@ -224,12 +225,22 @@ def save_memory(department, role, message):
         return False
 
 
-def get_memory(limit=20):
+def get_memory(limit=20, department=None):
+    """Read recent memory for one department; never mix private agent histories."""
     if not initialize_database():
         return []
     try:
         with engine.connect() as db:
-            rows = db.execute(text("SELECT department, role, message, created_at FROM memories ORDER BY id DESC LIMIT :limit"), {"limit": limit}).mappings().fetchall()
+            if department:
+                rows = db.execute(
+                    text("SELECT department, role, message, created_at FROM memories WHERE department = :department ORDER BY id DESC LIMIT :limit"),
+                    {"department": department, "limit": limit}
+                ).mappings().fetchall()
+            else:
+                rows = db.execute(
+                    text("SELECT department, role, message, created_at FROM memories ORDER BY id DESC LIMIT :limit"),
+                    {"limit": limit}
+                ).mappings().fetchall()
         return [dict(row) for row in reversed(rows)]
     except Exception as error:
         print(f"Memory read failed: {error}")
@@ -322,7 +333,7 @@ def run_agent(message, department="central", image_data=None, extra_context=None
 
     agent = AGENTS[department]
 
-    memories = get_memory()
+    memories = get_memory(department=department)
 
     memory_context = "\n".join([
         f"{item['department']} {item['role']}: {item['message']}"
@@ -861,8 +872,38 @@ def status():
         "database_connected": initialize_database(),
         "memory_persistent": PERSISTENT_DB,
         "memory_count": count_memory(),
-        "memory": "Neon Postgres (persistent)" if PERSISTENT_DB else "SQLite /tmp fallback (not persistent)"
+        "memory": "Neon Postgres (persistent)" if PERSISTENT_DB else "SQLite /tmp fallback (not persistent)",
+        "external_agents": connection_status()
     })
+
+
+@app.route("/api/network/status")
+def network_status():
+    """Report configured state only; a real health check is explicit."""
+    return jsonify({"agents": connection_status(), "protocol": "nexus-agent-message/v1"})
+
+
+@app.route("/api/network/check", methods=["POST"])
+def network_check():
+    data = request.get_json(silent=True) or {}
+    agent = str(data.get("agent", "")).strip().lower()
+    try:
+        return jsonify(verify_agent(agent))
+    except ConnectorError as error:
+        return jsonify({"agent": agent, "status": "not_connected", "error": str(error)}), 502
+
+
+@app.route("/api/network/send", methods=["POST"])
+def network_send():
+    data = request.get_json(silent=True) or {}
+    agent = str(data.get("agent", "")).strip().lower()
+    message = data.get("message")
+    try:
+        result = send_external_message(agent, message)
+        log_activity("external:" + agent, "Message exchanged through NEXUS bridge")
+        return jsonify(result)
+    except ConnectorError as error:
+        return jsonify({"agent": agent, "status": "failed", "error": str(error)}), 502
 
 
 @app.route("/api/memory")
