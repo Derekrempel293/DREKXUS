@@ -269,12 +269,25 @@ def save_memory(department, role, message):
         return False
 
 
-def get_memory(limit=20):
+def get_memory(limit=20, department=None):
+    """Read only this specialist's private memory unless explicitly unscoped."""
     if not initialize_database():
         return []
     try:
         with engine.connect() as db:
-            rows = db.execute(text("SELECT department, role, message, created_at FROM memories ORDER BY id DESC LIMIT :limit"), {"limit": limit}).mappings().fetchall()
+            if department is None:
+                query = text(
+                    "SELECT department, role, message, created_at FROM memories "
+                    "ORDER BY id DESC LIMIT :limit"
+                )
+                params = {"limit": limit}
+            else:
+                query = text(
+                    "SELECT department, role, message, created_at FROM memories "
+                    "WHERE department = :department ORDER BY id DESC LIMIT :limit"
+                )
+                params = {"limit": limit, "department": department}
+            rows = db.execute(query, params).mappings().fetchall()
         return [dict(row) for row in reversed(rows)]
     except Exception as error:
         print(f"Memory read failed: {error}")
@@ -311,7 +324,7 @@ try:
             agent_id=agent_id,
             display_name=agent_config["name"],
             provider=AGENT_RUNTIMES.get(agent_id, {}).get("provider", "unconfigured"),
-            capabilities=[agent_id, "collaboration", "shared_memory"],
+            capabilities=[agent_id, "collaboration", "private_memory", "shared_message_bus"],
             permissions=["read_shared_reports", "write_own_reports"],
             version="internal-1",
         )
@@ -393,7 +406,7 @@ def run_agent(message, department="central", image_data=None, extra_context=None
 
     agent = AGENTS[department]
 
-    memories = get_memory()
+    memories = get_memory(department=department)
 
     memory_context = "\n".join([
         f"{item['department']} {item['role']}: {item['message']}"
@@ -477,7 +490,7 @@ IMPORTANT OPERATING RULES:
 
 def run_collaboration_network(message, image_data=None):
     """Run all specialists in bounded parallel waves with shared peer review."""
-    if not gemini_client:
+    if not any(item.get("client") for item in AGENT_RUNTIMES.values()):
         return run_agent(message, "central", image_data=image_data), [], 0
 
     conversation_id = str(uuid.uuid4())
@@ -1046,7 +1059,7 @@ def chat():
             "collaboration_network": department == "central",
             "peer_messages_persisted": network_messages,
             "learning_shared": department == "central",
-            "provider": "gemini_shared_runtime"
+            "provider": AGENT_RUNTIMES.get(department, {}).get("provider", "unconfigured")
         })
 
     except Exception:
@@ -1091,7 +1104,8 @@ def status():
         "worker": worker_status,
         "agent_network": {
             "internal_agents": len(AGENTS),
-            "internal_collaboration": "sequential_peer_review",
+            "agent_runtimes": {key: {"provider": value.get("provider"), "model": value.get("model"), "independent": value.get("independent", False)} for key, value in AGENT_RUNTIMES.items()},
+            "internal_collaboration": "bounded_parallel_peer_review",
             "external_agents_configured": [item["agent_id"] for item in nexus_connectors.configured_external_agents()],
             "external_protocol": "nexus-a2a/1",
             "persistent_message_bus": True
