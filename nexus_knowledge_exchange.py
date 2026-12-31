@@ -33,6 +33,9 @@ shared_inbox = Table(
     Column("verification_ref", String(500)),
     Column("local_status", String(32), nullable=False, default="pending_review"),
     Column("received_at", DateTime(timezone=True), nullable=False),
+    Column("reviewed_by", String(120)),
+    Column("reviewed_at", DateTime(timezone=True)),
+    Column("review_note", Text),
 )
 
 def initialize(engine):
@@ -82,6 +85,28 @@ def receive_batch(engine, batch: dict) -> dict:
             accepted += 1
     return {"status": "accepted_for_review", "accepted": accepted,
             "duplicates": duplicates, "activated": 0}
+
+
+def review_item(engine, *, inbox_id: str, decision: str, reviewer: str, note: str = "") -> dict:
+    """Record owner review; approval does not activate an imported lesson."""
+    if decision not in {"approved", "rejected"}:
+        raise ValueError("Decision must be approved or rejected")
+    with engine.begin() as conn:
+        result = conn.execute(
+            shared_inbox.update()
+            .where(shared_inbox.c.inbox_id == inbox_id,
+                   shared_inbox.c.local_status == "pending_review")
+            .values(local_status=decision, reviewed_by=str(reviewer)[:120],
+                    reviewed_at=datetime.now(timezone.utc), review_note=str(note)[:1000])
+        )
+        if result.rowcount != 1:
+            exists = conn.execute(select(shared_inbox.c.inbox_id).where(
+                shared_inbox.c.inbox_id == inbox_id
+            )).first()
+            if exists:
+                raise ValueError("Knowledge item has already been reviewed")
+            raise KeyError("Knowledge item not found")
+    return {"inbox_id": inbox_id, "local_status": decision, "activated": False}
 
 def verified_lesson_batch(engine, limit: int = 100) -> dict:
     from nexus_error_memory import lessons
