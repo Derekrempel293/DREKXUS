@@ -183,8 +183,22 @@ def process_one(
                 nexus_network.messages.c.recipient_id.in_(external_ids),
             )
             .order_by(nexus_network.messages.c.created_at)
-            .limit(50)
+            .limit(100)
         ).mappings().all()
+        delivered_rows = conn.execute(
+            select(attempts.c.agent_id, func.count().label("total"))
+            .where(attempts.c.status == "succeeded")
+            .group_by(attempts.c.agent_id)
+        ).all()
+    delivered_counts = {row.agent_id: row.total for row in delivered_rows}
+    candidates = sorted(
+        candidates,
+        key=lambda item: (
+            delivered_counts.get(item["recipient_id"], 0),
+            item["created_at"],
+            item["message_id"],
+        ),
+    )
 
     candidate = None
     attempt_number = 1
@@ -533,23 +547,31 @@ def process_task_one(
 def process_next_work(engine: Engine) -> dict[str, Any]:
     """Alternate fairly between internal tasks and external peer messages."""
     worker_id = os.getenv("NEXUS_WORKER_ID", "worker-1")[:120]
-    with engine.begin() as conn:
+    with engine.connect() as conn:
         row = conn.execute(
             select(rotation_state.c.next_queue).where(rotation_state.c.worker_id == worker_id)
         ).first()
-        if row is None:
-            first_kind = "task"
-            conn.execute(rotation_state.insert().values(worker_id=worker_id, next_queue="message"))
-        else:
-            first_kind = row.next_queue
+    first_kind = row.next_queue if row else "task"
+    first = process_task_one(engine) if first_kind == "task" else process_one(engine)
+    selected_kind = first_kind
+    if first.get("status") in {"idle", "busy"}:
+        second_kind = "message" if first_kind == "task" else "task"
+        second = process_one(engine) if second_kind == "message" else process_task_one(engine)
+        if second.get("status") not in {"idle", "busy"}:
+            first = second
+            selected_kind = second_kind
+    next_kind = "message" if selected_kind == "task" else "task"
+    with engine.begin() as conn:
+        exists = conn.execute(
+            select(rotation_state.c.worker_id).where(rotation_state.c.worker_id == worker_id)
+        ).first()
+        if exists:
             conn.execute(update(rotation_state).where(
                 rotation_state.c.worker_id == worker_id
-            ).values(next_queue="message" if first_kind == "task" else "task"))
-    first = process_task_one(engine) if first_kind == "task" else process_one(engine)
-    if first.get("status") not in {"idle", "busy"}:
-        return first
-    second = process_one(engine) if first_kind == "task" else process_task_one(engine)
-    return second if second.get("status") not in {"idle", "busy"} else first
+            ).values(next_queue=next_kind))
+        else:
+            conn.execute(rotation_state.insert().values(worker_id=worker_id, next_queue=next_kind))
+    return first
 
 
 def process_batch(engine: Engine, *, batch_size: int = 10) -> list[dict[str, Any]]:
