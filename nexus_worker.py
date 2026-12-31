@@ -38,6 +38,25 @@ attempts = Table(
 )
 
 
+task_attempts = Table(
+    "nexus_task_attempts", metadata,
+    Column("attempt_id", String(36), primary_key=True),
+    Column("task_id", String(36), nullable=False, index=True),
+    Column("attempt_number", Integer, nullable=False),
+    Column("status", String(24), nullable=False),
+    Column("error_type", String(160)),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column("finished_at", DateTime(timezone=True)),
+)
+
+heartbeats = Table(
+    "nexus_worker_heartbeats", metadata,
+    Column("worker_id", String(120), primary_key=True),
+    Column("status", String(24), nullable=False),
+    Column("last_seen_at", DateTime(timezone=True), nullable=False),
+)
+
+
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
