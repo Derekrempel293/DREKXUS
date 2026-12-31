@@ -1,3 +1,5 @@
+import io
+import json
 import os
 import unittest
 from unittest.mock import patch
@@ -22,6 +24,27 @@ class NexusConnectorTests(unittest.TestCase):
                 nexus_connectors.invoke_external_agent(
                     "MUSE", task="test", shared_context="", conversation_id="test"
                 )
+
+    def test_external_agent_receives_scoped_authenticated_task(self):
+        env = {
+            "NEXUS_EXTERNAL_AGENTS": "MUSE",
+            "NEXUS_AGENT_MUSE_URL": "https://muse.example/a2a",
+            "NEXUS_AGENT_MUSE_TOKEN": "test-only-token",
+        }
+        response = io.BytesIO(b'{"response":"MUSE completed the research"}')
+        with patch.dict(os.environ, env, clear=True):
+            with patch("nexus_connectors.urlopen", return_value=response) as mocked:
+                result = nexus_connectors.invoke_external_agent(
+                    "MUSE", task="Research this", shared_context="Prior findings",
+                    conversation_id="conversation-123",
+                )
+        self.assertEqual(result, "MUSE completed the research")
+        request = mocked.call_args.args[0]
+        self.assertEqual(request.get_header("Authorization"), "Bearer test-only-token")
+        payload = json.loads(request.data.decode("utf-8"))
+        self.assertEqual(payload["protocol"], "nexus-a2a/1")
+        self.assertEqual(payload["conversation_id"], "conversation-123")
+        self.assertEqual(payload["task"], "Research this")
 
 
 if __name__ == "__main__":
