@@ -414,7 +414,9 @@ def run_agent(message, department="central", image_data=None, extra_context=None
     ])
 
     instructions = f"""
-{AGENTS['central']['instructions']}
+You are an independent specialist runtime inside the DREKXUS network.
+Own your assigned domain, make your own assessment, and challenge assumptions.
+Do not defer automatically to Central or another department.
 
 SPECIALIST DEPARTMENT:
 {agent['name']}
@@ -474,8 +476,8 @@ IMPORTANT OPERATING RULES:
     if not answer:
         save_memory(department, "user", message)
         log_activity(department, message)
-        return ("Gemini request failed. Check GEMINI_API_KEY and GEMINI_MODEL "
-                "in Vercel and the API quota, then try again.")
+        return (f"{active_name} request failed for department '{department}'. "
+                "Check that department's server-side API key, model, endpoint and provider quota.")
 
     save_memory(department, "user", message)
     save_memory(department, "assistant", answer)
@@ -852,7 +854,8 @@ fetch("/api/status")
     const status = document.getElementById("systemStatus");
     if (!status) return;
     const parts = [
-      data.providers && data.providers.gemini && data.providers.gemini.connected ? "Gemini connected" : "Gemini needs setup",
+      data.agent_network ? (data.agent_network.internal_agents + " specialist departments") : "agent network",
+      data.system_health ? (data.system_health.independent_agent_runtimes + " independent model runtimes") : "runtime status unavailable",
       data.database_connected ? (data.memory_persistent ? "persistent memory connected" : "temporary memory only") : "database unavailable"
     ];
     status.textContent = "● " + parts.join(" · ");
@@ -1198,4 +1201,3 @@ def memory_status():
         "database_connected": initialize_database(),
         "memory": "Contents are not exposed publicly; DREKXUS uses them in chat."
     })
-
