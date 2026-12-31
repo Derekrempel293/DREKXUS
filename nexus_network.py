@@ -48,6 +48,18 @@ def claim_next_task(engine, agent_id):
         db.execute(text("UPDATE nexus_agents SET assigned_count=assigned_count+1,last_assigned_at=:now WHERE agent_id=:id"), {"now":now(),"id":agent_id})
         return {"task_id":task["task_id"],"task_type":task["task_type"],"payload":json.loads(task["payload"])}
 
+def claim_next_fair_task(engine):
+    """Choose the least-served enabled agent, then give it the oldest queued task."""
+    initialize_network(engine)
+    with engine.connect() as db:
+        row=db.execute(text("""SELECT agent_id FROM nexus_agents WHERE enabled=1
+            ORDER BY assigned_count ASC,
+            CASE WHEN last_assigned_at IS NULL THEN 0 ELSE 1 END,
+            last_assigned_at ASC, agent_id ASC LIMIT 1""")).first()
+    if not row: return None
+    task=claim_next_task(engine,row.agent_id)
+    return {"agent_id":row.agent_id,"task":task} if task else None
+
 def complete_task(engine, task_id, agent_id, result):
     initialize_network(engine)
     with engine.begin() as db:
@@ -110,7 +122,10 @@ def create_network_blueprint(engine):
     @bp.post("/api/network/tasks/claim")
     def claim():
         d=request.get_json(silent=True) or {}
-        try: return jsonify({"task":claim_next_task(engine,str(d.get("agent_id","")))}),200
+        try:
+            if d.get("agent_id"):
+                return jsonify({"agent_id":d["agent_id"],"task":claim_next_task(engine,str(d["agent_id"]))}),200
+            return jsonify(claim_next_fair_task(engine)),200
         except PermissionError as e: return jsonify({"error":str(e)}),403
     @bp.post("/api/network/tasks/<task_id>/complete")
     def finish(task_id):
