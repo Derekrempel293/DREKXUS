@@ -997,8 +997,7 @@ async function queueBackgroundMission() {
                 status.textContent = "Mission status: " + task.status + " · ID: " + data.task_id;
                 if (["completed", "failed", "awaiting_approval"].includes(task.status)) {
                     if (task.result && task.result.response) {
-                        status.textContent += " · Result: " + task.result.response;                    }
-                    break;
+                        status.textContent += " · Result: " + task.result.response;                    }                    break;
                 }
                 checks += 1;
             }
@@ -1249,15 +1248,27 @@ def external_agent_inbox(agent_id):
     conversation_id = str(data.get("conversation_id") or uuid.uuid4()).strip()
     if not conversation_id or len(conversation_id) > 120:
         return jsonify({"error": "Invalid conversation identifier."}), 400
-    message_id = nexus_network.publish_message(
-        engine,
-        sender_id=agent_id,
-        recipient_id=recipient,
-        message_type=message_type,
-        payload=payload,
-        conversation_id=conversation_id,
-    )
-    return jsonify({"accepted": True, "message_id": message_id, "status": "queued"}), 202
+    idempotency_key = str(data.get("idempotency_key", "")).strip()
+    if not idempotency_key or len(idempotency_key) > 200:
+        return jsonify({"error": "A unique idempotency_key (1-200 characters) is required."}), 400
+    try:
+        message_id, created = nexus_network.publish_idempotent_message(
+            engine,
+            sender_id=agent_id,
+            recipient_id=recipient,
+            message_type=message_type,
+            payload=payload,
+            conversation_id=conversation_id,
+            idempotency_key=idempotency_key,
+        )
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+    return jsonify({
+        "accepted": True,
+        "created": created,
+        "message_id": message_id,
+        "status": "queued",
+    }), 202
 
 
 @app.route("/api/agents/<agent_id>/messages/<message_id>")
