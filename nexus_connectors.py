@@ -59,6 +59,7 @@ def verify_external_agent_token(agent_id: str, supplied_token: str) -> bool:
 def invoke_external_agent(
     agent_id: str, *, task: str, shared_context: str, conversation_id: str,
     timeout_seconds: int = 25, idempotency_key: str | None = None,
+    message_type: str = "peer_task",
 ) -> str:
     """Send a bounded NEXUS A2A-style JSON task to an owner-configured HTTPS endpoint."""
     matches = [item for item in configured_external_agents() if item["agent_id"] == agent_id]
@@ -72,7 +73,9 @@ def invoke_external_agent(
     payload = {
         "protocol": "nexus-a2a/1",
         "conversation_id": conversation_id,
+        "sender": "DREKXUS",
         "recipient": agent_id,
+        "message_type": message_type if message_type in {"peer_task", "peer_report", "peer_response"} else "peer_task",
         "idempotency_key": idempotency_key,
         "task": task[:12000],
         "shared_context": shared_context[:16000],
