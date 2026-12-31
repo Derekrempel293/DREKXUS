@@ -1,6 +1,7 @@
 import unittest
 from sqlalchemy import create_engine, select
 import nexus_knowledge_exchange as exchange
+import nexus_error_memory as error_memory
 
 
 class SharedKnowledgeExchangeTests(unittest.TestCase):
@@ -27,6 +28,27 @@ class SharedKnowledgeExchangeTests(unittest.TestCase):
             row = conn.execute(select(exchange.shared_inbox)).mappings().one()
         self.assertEqual(row["local_status"], "pending_review")
         self.assertEqual(row["source_verified"], "true")
+
+
+    def test_only_verified_local_lessons_are_exported(self):
+        error_memory.initialize(self.engine)
+        incident = error_memory.record_error(
+            self.engine, component="worker", error_type="TimeoutError",
+            message="transient timeout"
+        )
+        error_memory.resolve_error(
+            self.engine, incident_id=incident["incident_id"],
+            title="Bound retries", root_cause="Transient network delay",
+            verified_fix="Added retry cap", prevention_rule="Use a bounded retry cap",
+            regression_test_ref="tests/test_worker.py::test_retry_cap",
+            verified=True,
+        )
+        batch = exchange.verified_lesson_batch(self.engine)
+        self.assertEqual(batch["protocol"], "nexus-knowledge/1")
+        self.assertEqual(batch["source_system"], "DREKXUS")
+        self.assertEqual(len(batch["items"]), 1)
+        self.assertTrue(batch["items"][0]["source_verified"])
+        self.assertIn("bounded retry cap", batch["items"][0]["content"])
 
     def test_signature_rejects_tampering(self):
         raw = b'{"x":1}'
