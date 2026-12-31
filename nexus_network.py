@@ -15,6 +15,7 @@ from sqlalchemy import (
     JSON, Boolean, Column, DateTime, Integer, MetaData, String, Table, Text,
     and_, create_engine, func, select, update,
 )
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.engine import Engine
 
 metadata = MetaData()
@@ -42,6 +43,14 @@ messages = Table(
     Column("message_type", String(48), nullable=False),
     Column("payload", JSON, nullable=False),
     Column("status", String(24), nullable=False, default="queued"),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+
+external_idempotency = Table(
+    "nexus_external_idempotency", metadata,
+    Column("sender_id", String(120), primary_key=True),
+    Column("idempotency_key", String(200), primary_key=True),
+    Column("message_id", String(36), nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
 )
 
@@ -135,6 +144,68 @@ def publish_message(
             created_at=now,
         ))
     return message_id
+
+
+def publish_idempotent_message(
+    engine: Engine, *, sender_id: str, recipient_id: str,
+    message_type: str, payload: dict[str, Any], conversation_id: str,
+    idempotency_key: str,
+) -> tuple[str, bool]:
+    """Persist an inbound peer message once per sender/idempotency key."""
+    key = str(idempotency_key).strip()
+    if not key or len(key) > 200:
+        raise ValueError("A valid peer idempotency key is required")
+    with engine.connect() as conn:
+        existing = conn.execute(
+            select(external_idempotency.c.message_id).where(
+                external_idempotency.c.sender_id == sender_id,
+                external_idempotency.c.idempotency_key == key,
+            )
+        ).first()
+    if existing:
+        return existing.message_id, False
+
+    message_id = str(uuid.uuid4())
+    now = utcnow()
+    try:
+        with engine.begin() as conn:
+            conn.execute(messages.insert().values(
+                message_id=message_id,
+                conversation_id=conversation_id,
+                sender_id=sender_id,
+                recipient_id=recipient_id,
+                message_type=message_type,
+                payload=payload,
+                status="queued",
+                created_at=now,
+            ))
+            conn.execute(external_idempotency.insert().values(
+                sender_id=sender_id,
+                idempotency_key=key,
+                message_id=message_id,
+                created_at=now,
+            ))
+            conn.execute(audit_events.insert().values(
+                event_id=str(uuid.uuid4()),
+                actor_id=sender_id,
+                event_type="message.queued",
+                resource_id=message_id,
+                details={"recipient_id": recipient_id, "message_type": message_type, "idempotent": True},
+                created_at=now,
+            ))
+        return message_id, True
+    except IntegrityError:
+        # Another request may have inserted the same sender/key concurrently.
+        with engine.connect() as conn:
+            existing = conn.execute(
+                select(external_idempotency.c.message_id).where(
+                    external_idempotency.c.sender_id == sender_id,
+                    external_idempotency.c.idempotency_key == key,
+                )
+            ).first()
+        if existing:
+            return existing.message_id, False
+        raise
 
 
 def enqueue_task(
