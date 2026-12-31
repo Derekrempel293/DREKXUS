@@ -85,6 +85,39 @@ class NexusWorkerTests(unittest.TestCase):
         self.assertEqual(message["status"], "queued")
         self.assertEqual(attempt["status"], "abandoned")
 
+    def test_external_delivery_favors_least_served_peer(self):
+        self.external = [
+            {"agent_id": "MUSE", "endpoint": "https://muse.example/a2a"},
+            {"agent_id": "DINGUS", "endpoint": "https://dingus.example/a2a"},
+        ]
+        with patch("nexus_connectors.configured_external_agents", return_value=self.external):
+            self.queue_message("MUSE")
+            self.queue_message("DINGUS")
+            with patch("nexus_connectors.invoke_external_agent", return_value="peer reply") as invoke:
+                first = nexus_worker.process_one(self.engine)
+                second = nexus_worker.process_one(self.engine)
+        self.assertEqual(first["recipient_id"], "MUSE")
+        self.assertEqual(second["recipient_id"], "DINGUS")
+        self.assertEqual(invoke.call_count, 2)
+
+    def test_worker_alternates_between_task_and_message_queues(self):
+        with patch.object(nexus_worker, "process_task_one", return_value={"status": "completed", "kind": "task"}) as task_run, \\
+             patch.object(nexus_worker, "process_one", return_value={"status": "delivered", "kind": "message"}) as message_run:
+            first = nexus_worker.process_next_work(self.engine)
+            second = nexus_worker.process_next_work(self.engine)
+        self.assertEqual(first["kind"], "task")
+        self.assertEqual(second["kind"], "message")
+        self.assertEqual(task_run.call_count, 1)
+        self.assertEqual(message_run.call_count, 1)
+
+    def test_worker_fallback_rotates_from_idle_queue(self):
+        with patch.object(nexus_worker, "process_task_one", return_value={"status": "idle"}) as task_run, \\
+             patch.object(nexus_worker, "process_one", return_value={"status": "delivered", "kind": "message"}) as message_run:
+            result = nexus_worker.process_next_work(self.engine)
+        self.assertEqual(result["kind"], "message")
+        self.assertEqual(task_run.call_count, 1)
+        self.assertEqual(message_run.call_count, 1)
+
     def test_no_external_agents_means_idle(self):
         with patch("nexus_connectors.configured_external_agents", return_value=[]):
             self.assertEqual(nexus_worker.process_one(self.engine)["status"], "idle")
