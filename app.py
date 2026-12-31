@@ -1069,6 +1069,26 @@ def knowledge_exchange_inbox_list():
     return jsonify({"items": items, "activated": 0})
 
 
+
+@app.route("/api/knowledge/inbox", methods=["GET"])
+def knowledge_exchange_inbox_list():
+    if not session.get("authenticated"):
+        return jsonify({"error": "Authentication required"}), 401
+    with engine.connect() as db:
+        rows = db.execute(
+            select(nexus_knowledge_exchange.shared_inbox)
+            .order_by(nexus_knowledge_exchange.shared_inbox.c.received_at.desc())
+            .limit(200)
+        ).mappings().all()
+    items = []
+    for row in rows:
+        item = dict(row)
+        if item.get("received_at"):
+            item["received_at"] = item["received_at"].isoformat()
+        items.append(item)
+    return jsonify({"items": items, "activated": 0})
+
+
 @app.route("/api/knowledge/push", methods=["POST"])
 def knowledge_exchange_push():
     if not session.get("authenticated"):
