@@ -29,8 +29,12 @@ def configured_external_agents() -> list[dict[str, str]]:
             continue
         prefix = _env_prefix(agent_id)
         endpoint = os.getenv(f"{prefix}_URL", "").strip()
+        token = os.getenv(f"{prefix}_TOKEN", "").strip()
         parsed = urlparse(endpoint)
-        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        if (
+            parsed.scheme != "https" or not parsed.hostname
+            or parsed.username or parsed.password or not token
+        ):
             continue
         configured.append({"agent_id": agent_id, "endpoint": endpoint})
     return configured
