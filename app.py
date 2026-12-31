@@ -997,7 +997,6 @@ async function queueBackgroundMission() {
         button.textContent = "QUEUE BACKGROUND MISSION";
     }
 }
-
 </script>
 
 </body>
@@ -1280,3 +1279,30 @@ def message_status(message_id):
     with engine.connect() as db:
         message = db.execute(
             select(nexus_network.messages).where(
+                nexus_network.messages.c.message_id == message_id
+            )
+        ).mappings().first()
+    if message is None:
+        return jsonify({"error": "Message not found."}), 404
+    payload = message["payload"] or {}
+    return jsonify({
+        "message_id": message["message_id"],
+        "conversation_id": message["conversation_id"],
+        "sender_id": message["sender_id"],
+        "recipient_id": message["recipient_id"],
+        "message_type": message["message_type"],
+        "status": message["status"],
+        "response": payload.get("agent_response") or payload.get("external_response"),
+        "response_received_at": payload.get("response_received_at"),
+        "created_at": message["created_at"].isoformat() if message["created_at"] else None,
+    })
+
+
+@app.route("/api/memory")
+def memory_status():
+    return jsonify({
+        "count": count_memory(),
+        "persistent": PERSISTENT_DB,
+        "database_connected": initialize_database(),
+        "memory": "Contents are not exposed publicly; DREKXUS uses them in chat."
+    })
