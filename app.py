@@ -9,6 +9,7 @@ from flask import Flask, request, jsonify, render_template_string, redirect, url
 from openai import OpenAI
 
 import nexus_error_memory
+import nexus_knowledge_exchange
 import nexus_network
 import nexus_connectors
 import uuid
@@ -318,6 +319,7 @@ def log_activity(department, event):
 initialize_database()
 try:
     nexus_error_memory.initialize(engine)
+    nexus_knowledge_exchange.initialize(engine)
     nexus_network.initialize(engine)
     for agent_id, agent_config in AGENTS.items():
         nexus_network.register_agent(
@@ -1045,6 +1047,26 @@ def knowledge_exchange_inbox():
     except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
         return jsonify({"error": "Invalid knowledge batch"}), 400
     return jsonify(result), 202
+
+
+
+@app.route("/api/knowledge/inbox", methods=["GET"])
+def knowledge_exchange_inbox_list():
+    if not session.get("authenticated"):
+        return jsonify({"error": "Authentication required"}), 401
+    with engine.connect() as db:
+        rows = db.execute(
+            select(nexus_knowledge_exchange.shared_inbox)
+            .order_by(nexus_knowledge_exchange.shared_inbox.c.received_at.desc())
+            .limit(200)
+        ).mappings().all()
+    items = []
+    for row in rows:
+        item = dict(row)
+        if item.get("received_at"):
+            item["received_at"] = item["received_at"].isoformat()
+        items.append(item)
+    return jsonify({"items": items, "activated": 0})
 
 
 @app.route("/api/knowledge/push", methods=["POST"])
