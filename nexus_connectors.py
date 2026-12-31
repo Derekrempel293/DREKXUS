@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import re
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
@@ -43,6 +44,15 @@ def configured_external_agents() -> list[dict[str, str]]:
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, request, fp, code, message, headers, new_url):
         return None
+
+
+def verify_external_agent_token(agent_id: str, supplied_token: str) -> bool:
+    """Constant-time verification for an explicitly configured peer identity."""
+    try:
+        expected = os.getenv(f"{_env_prefix(agent_id)}_TOKEN", "").strip()
+    except ValueError:
+        return False
+    return bool(expected and supplied_token and secrets.compare_digest(expected, supplied_token))
 
 
 def invoke_external_agent(
