@@ -946,6 +946,25 @@ def chat():
 
 @app.route("/api/status")
 def status():
+    worker_status = {"status": "offline", "last_seen_at": None}
+    try:
+        with engine.connect() as db:
+            heartbeat = db.execute(text(
+                "SELECT status, last_seen_at FROM nexus_worker_heartbeats "
+                "ORDER BY last_seen_at DESC LIMIT 1"
+            )).first()
+        if heartbeat:
+            seen = heartbeat[1]
+            if isinstance(seen, str):
+                seen = datetime.fromisoformat(seen)
+            age_seconds = (datetime.utcnow() - seen.replace(tzinfo=None)).total_seconds()
+            worker_status = {
+                "status": "online" if age_seconds <= 90 else "stale",
+                "last_seen_at": seen.isoformat(),
+            }
+    except Exception:
+        # The worker has not initialized its heartbeat table or the DB is unavailable.
+        pass
     return jsonify({
         "system": APP_NAME,
         "status": "online",
@@ -957,6 +976,7 @@ def status():
         },
         "cloud_ai_connected": gemini_client is not None,
         "departments": list(AGENTS.keys()),
+        "worker": worker_status,
         "agent_network": {
             "internal_agents": len(AGENTS),
             "internal_collaboration": "sequential_peer_review",
