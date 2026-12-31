@@ -294,13 +294,16 @@ def main() -> None:
     engine = build_engine()
     initialize(engine)
     if args.once:
-        print(process_one(engine), flush=True)
+        task_result = process_task_one(engine)
+        print(task_result if task_result["status"] != "idle" else process_one(engine), flush=True)
         return
 
     delay = max(3, min(args.poll_seconds, 300))
     while True:
         try:
-            result = process_one(engine)
+            result = process_task_one(engine)
+            if result["status"] == "idle":
+                result = process_one(engine)
             if result["status"] in {"idle", "busy"}:
                 time.sleep(delay)
             else:
