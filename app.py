@@ -1,4 +1,5 @@
 import os
+import json
 import secrets
 from concurrent.futures import ThreadPoolExecutor
 from werkzeug.security import check_password_hash
@@ -1209,12 +1210,20 @@ def external_agent_inbox(agent_id):
         return jsonify({"error": "Invalid agent credentials."}), 401
     if request.content_length and request.content_length > 40000:
         return jsonify({"error": "Message payload is too large."}), 413
-    data = request.get_json(silent=True)
+    raw_body = request.stream.read(40001)
+    if len(raw_body) > 40000:
+        return jsonify({"error": "Message payload is too large."}), 413
+    try:
+        data = json.loads(raw_body or b"{}")
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return jsonify({"error": "Message body must be valid JSON."}), 400
     if not isinstance(data, dict) or data.get("protocol") != "nexus-a2a/1":
         return jsonify({"error": "Expected a nexus-a2a/1 JSON message."}), 400
     recipient = str(data.get("recipient", "")).strip()
     if recipient not in AGENTS:
         return jsonify({"error": "Recipient must be a registered internal department."}), 400
+    if not AGENT_RUNTIMES.get(recipient, {}).get("client"):
+        return jsonify({"error": "Recipient department has no model runtime available."}), 503
     message_type = str(data.get("message_type", "peer_task")).strip()
     if message_type not in {"peer_task", "peer_report", "peer_response"}:
         return jsonify({"error": "Unsupported peer message type."}), 400
