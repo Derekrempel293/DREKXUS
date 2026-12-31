@@ -12,6 +12,10 @@ class NexusWorkerTests(unittest.TestCase):
     def setUp(self):
         self.engine = create_engine("sqlite:///:memory:")
         nexus_worker.initialize(self.engine)
+        nexus_network.register_agent(
+            self.engine, agent_id="research", display_name="Research",
+            provider="gemini_shared_runtime", capabilities=["research", "collaboration"],
+        )
         self.external = [{"agent_id": "MUSE", "endpoint": "https://muse.example/a2a"}]
         self.env_patch = patch(
             "nexus_connectors.configured_external_agents",
@@ -98,6 +102,7 @@ class NexusWorkerTests(unittest.TestCase):
                 nexus_network.tasks.c.task_id == task_id
             )).mappings().one()
         self.assertEqual(task["status"], "completed")
+        self.assertEqual(task["assigned_agent_id"], "research")
         self.assertEqual(task["result"]["response"], "A tested plan")
 
     def test_approval_gated_task_is_never_executed(self):
