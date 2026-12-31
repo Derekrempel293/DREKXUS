@@ -445,7 +445,7 @@ def new_csrf_token():
 def enforce_owner_authentication():
     if not AUTH_READY:
         return jsonify({"error": "Security is not configured. Set APP_SECRET and DREKXUS_PASSWORD_HASH in Vercel, then redeploy."}), 503
-    if request.endpoint in {"login", "logout", "nexus_network.peer_inbox"}:
+    if request.endpoint in {"login", "logout"}:
         return None
     if not session.get("authenticated"):
         if request.path.startswith("/api/"):
@@ -915,14 +915,6 @@ def memory_status():
         "database_connected": initialize_database(),
         "memory": "Contents are not exposed publicly; DREKXUS uses them in chat."
     })
-
-# =====================================================
-# NEXUS NETWORK — OPT-IN PEER BRIDGE
-# =====================================================
-# No outbound connection occurs until a peer is explicitly configured.
-from nexus_network import create_network_blueprint, initialize_network
-initialize_network(engine)
-app.register_blueprint(create_network_blueprint(engine))
 
 
 if __name__ == "__main__":
