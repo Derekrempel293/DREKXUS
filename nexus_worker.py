@@ -506,6 +506,21 @@ def process_task_one(
         }
 
 
+
+def process_batch(engine: Engine, *, batch_size: int = 10) -> list[dict[str, Any]]:
+    """Process a bounded batch for scheduled runners; never spin indefinitely."""
+    results = []
+    safe_size = max(1, min(int(batch_size), 25))
+    for _ in range(safe_size):
+        result = process_task_one(engine)
+        if result["status"] == "idle":
+            result = process_one(engine)
+        if result["status"] in {"idle", "busy"}:
+            break
+        results.append(result)
+    return results
+
+
 def build_engine() -> Engine:
     url = os.getenv("DATABASE_URL", "").strip()
     if not url:
@@ -524,6 +539,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="DREKXUS recoverable message worker")
     parser.add_argument("--once", action="store_true", help="process at most one message")
     parser.add_argument("--poll-seconds", type=int, default=15)
+    parser.add_argument("--batch-size", type=int, default=1,
+                        help="process a bounded batch then exit (for scheduled runners)")
     args = parser.parse_args()
     engine = build_engine()
     initialize(engine)
@@ -531,6 +548,10 @@ def main() -> None:
         write_heartbeat(engine)
         task_result = process_task_one(engine)
         print(task_result if task_result["status"] != "idle" else process_one(engine), flush=True)
+        return
+    if args.batch_size > 1:
+        write_heartbeat(engine)
+        print(process_batch(engine, batch_size=args.batch_size), flush=True)
         return
 
     delay = max(3, min(args.poll_seconds, 300))
