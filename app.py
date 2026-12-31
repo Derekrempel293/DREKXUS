@@ -1118,6 +1118,10 @@ def status():
             "internal_collaboration": "bounded_parallel_peer_review",
             "external_agents_configured": [item["agent_id"] for item in nexus_connectors.configured_external_agents()],
             "external_protocol": "nexus-a2a/1",
+            "bidirectional_peer_messaging": True,
+            "external_peer_authentication": "per-agent bearer token",
+            "internal_message_delivery": "persistent worker queue",
+            "message_receipts": "owner and originating peer",
             "persistent_message_bus": True
         },
         "providers": {
