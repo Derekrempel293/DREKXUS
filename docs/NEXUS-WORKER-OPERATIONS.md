@@ -68,3 +68,32 @@ The worker does not self-deploy. Production deployment, publishing, payments,
 permission changes, destructive tasks and external communications remain
 owner-approval actions. Keep a hosting restart policy enabled and monitor
 worker logs, Neon availability and Gemini API usage.
+
+
+## No-cost scheduled runner option
+
+The repository also includes `.github/workflows/nexus-worker-pulse.yml`. After
+that workflow is merged into the default branch, GitHub Actions can process a
+bounded batch every five minutes. This is a scheduled pulse, not a permanently
+running process: work may wait between pulses, and GitHub may delay scheduled
+runs.
+
+Add these repository Actions secrets before enabling the pulse:
+
+- `DATABASE_URL`
+- `GEMINI_API_KEY`
+
+Optional repository variables/secrets for external agents:
+
+- Variable: `NEXUS_EXTERNAL_AGENTS` (for example `MUSE,DINGUS`)
+- Secrets: `NEXUS_AGENT_MUSE_URL`, `NEXUS_AGENT_MUSE_TOKEN`
+- Secrets: `NEXUS_AGENT_DINGUS_URL`, `NEXUS_AGENT_DINGUS_TOKEN`
+- Optional variable: `GEMINI_MODEL`
+
+The scheduled workflow is intentionally not active until it is merged into
+the repository's default branch. Keep the PR open for review until you approve
+merging. For lower latency and true continuous polling, deploy
+`Dockerfile.worker` on an always-on background-worker host with automatic
+restarts. Do not deploy both modes against the same queue unless you want
+multiple workers competing for tasks (the database claims prevent double
+claims, but a single mode is simpler to monitor).
