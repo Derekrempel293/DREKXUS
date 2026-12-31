@@ -13,7 +13,7 @@ from typing import Any
 
 from sqlalchemy import (
     JSON, Boolean, Column, DateTime, Integer, MetaData, String, Table, Text,
-    and_, create_engine, select, update,
+    and_, create_engine, func, select, update,
 )
 from sqlalchemy.engine import Engine
 
@@ -168,6 +168,43 @@ def list_agents(engine: Engine) -> list[dict[str, Any]]:
     with engine.connect() as conn:
         rows = conn.execute(select(agents).order_by(agents.c.created_at)).mappings().all()
     return [dict(row) for row in rows]
+
+
+def select_fair_agent(
+    engine: Engine, required_capabilities: list[str] | None = None
+) -> dict[str, Any] | None:
+    """Select the least-assigned internal Gemini agent that best matches the task."""
+    required = {str(item).strip().lower() for item in (required_capabilities or []) if str(item).strip()}
+    internal = [
+        agent for agent in list_agents(engine)
+        if agent.get("provider") == "gemini_shared_runtime"
+        and agent.get("status") in {"registered", "online", "active"}
+    ]
+    if not internal:
+        return None
+    if required and required != {"general"}:
+        scored = [
+            (len(required.intersection({str(x).lower() for x in (agent.get("capabilities") or [])})), agent)
+            for agent in internal
+        ]
+        best_score = max(score for score, _ in scored)
+        if best_score:
+            internal = [agent for score, agent in scored if score == best_score]
+    with engine.connect() as conn:
+        rows = conn.execute(
+            select(tasks.c.assigned_agent_id, func.count().label("total"))
+            .where(tasks.c.assigned_agent_id.is_not(None))
+            .group_by(tasks.c.assigned_agent_id)
+        ).all()
+    load = {row.assigned_agent_id: row.total for row in rows}
+    return min(
+        internal,
+        key=lambda agent: (
+            load.get(agent["agent_id"], 0),
+            agent.get("created_at") or utcnow(),
+            agent["agent_id"],
+        ),
+    )
 
 
 def queued_tasks(engine: Engine, limit: int = 50) -> list[dict[str, Any]]:
