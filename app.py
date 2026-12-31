@@ -10,6 +10,7 @@ from openai import OpenAI
 
 import nexus_error_memory
 import nexus_knowledge
+import nexus_nodes
 import nexus_network
 import nexus_connectors
 import uuid
@@ -324,6 +325,7 @@ try:
     nexus_error_memory.initialize(engine)
     nexus_network.initialize(engine)
     nexus_knowledge.initialize(engine)
+    nexus_nodes.initialize(engine)
     for agent_id, agent_config in AGENTS.items():
         nexus_network.register_agent(
             engine,
@@ -1168,6 +1170,70 @@ def status():
     })
 
 
+
+
+@app.route("/api/nodes", methods=["GET", "POST"])
+def resource_nodes_api():
+    """Owner-only resource inventory; registration never provisions or executes a node."""
+    if request.method == "GET":
+        return jsonify({"nodes": nexus_nodes.list_nodes(engine)})
+    data = request.get_json(silent=True) or {}
+    try:
+        nexus_nodes.register_node(
+            engine,
+            node_id=data.get("node_id", ""),
+            display_name=data.get("display_name", ""),
+            node_type=data.get("node_type", ""),
+            provider=data.get("provider", ""),
+            endpoint=data.get("endpoint"),
+            capabilities=data.get("capabilities", []),
+            permissions=data.get("permissions", []),
+            cpu_cores=data.get("cpu_cores", 0),
+            memory_gb=data.get("memory_gb", 0),
+            gpu_count=data.get("gpu_count", 0),
+            gpu_memory_gb=data.get("gpu_memory_gb", 0),
+            cost_per_hour=data.get("cost_per_hour", 0),
+            currency=data.get("currency", "USD"),
+            trust_level="unverified",
+            status="offline",
+        )
+    except (TypeError, ValueError) as error:
+        return jsonify({"error": str(error)}), 400
+    return jsonify({"registered": True, "node_id": str(data.get("node_id", "")).strip(),
+                    "status": "offline", "requires_authenticated_heartbeat": True}), 201
+
+
+@app.route("/api/nodes/<node_id>/heartbeat", methods=["POST"])
+def resource_node_heartbeat(node_id):
+    """Owner-controlled heartbeat for initial bring-up; external node auth is a later adapter."""
+    data = request.get_json(silent=True) or {}
+    status = data.get("status", "online")
+    try:
+        updated = nexus_nodes.heartbeat(engine, node_id=node_id, status=status)
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+    return (jsonify({"heartbeat": True, "status": status}) if updated
+            else (jsonify({"error": "Node not found."}), 404))
+
+
+@app.route("/api/nodes/eligible")
+def eligible_resource_nodes():
+    """Return only fresh nodes that meet the caller's declared constraints."""
+    try:
+        max_cost = float(request.args.get("max_cost_per_hour", "0"))
+        ttl = int(request.args.get("heartbeat_ttl_seconds", "180"))
+        required = [item for item in request.args.get("capabilities", "").split(",") if item]
+        found = nexus_nodes.eligible_nodes(
+            engine,
+            node_type=request.args.get("type"),
+            required_capabilities=required,
+            max_cost_per_hour=max_cost,
+            currency=request.args.get("currency", "USD"),
+            heartbeat_ttl_seconds=ttl,
+        )
+    except (TypeError, ValueError) as error:
+        return jsonify({"error": str(error)}), 400
+    return jsonify({"nodes": found, "count": len(found)})
 
 
 @app.route("/api/knowledge", methods=["GET", "POST"])
