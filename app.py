@@ -493,7 +493,7 @@ IMPORTANT OPERATING RULES:
 
 def run_collaboration_network(message, image_data=None):
     """Run all specialists in bounded parallel waves with shared peer review."""
-    if not any(item.get("client") for item in AGENT_RUNTIMES.values()):
+    if not AGENT_RUNTIMES.get("central", {}).get("client"):
         return run_agent(message, "central", image_data=image_data), [], 0
 
     conversation_id = str(uuid.uuid4())
@@ -997,8 +997,7 @@ async function queueBackgroundMission() {
                 status.textContent = "Mission status: " + task.status + " · ID: " + data.task_id;
                 if (["completed", "failed", "awaiting_approval"].includes(task.status)) {
                     if (task.result && task.result.response) {
-                        status.textContent += " · Result: " + task.result.response;
-                    }
+                        status.textContent += " · Result: " + task.result.response;                    }
                     break;
                 }
                 checks += 1;
