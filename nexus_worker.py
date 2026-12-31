@@ -287,6 +287,7 @@ def process_one(
                 conversation_id=candidate["conversation_id"],
                 timeout_seconds=timeout_seconds,
                 idempotency_key=message_id,
+                message_type=candidate["message_type"],
             )
             response_key = "external_response"
         updated_payload = dict(payload)
