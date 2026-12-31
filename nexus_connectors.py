@@ -10,7 +10,7 @@ import os
 import re
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
-from urllib.request import Request, urlopen
+from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 
 def _env_prefix(agent_id: str) -> str:
@@ -36,6 +36,11 @@ def configured_external_agents() -> list[dict[str, str]]:
     return configured
 
 
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, message, headers, new_url):
+        return None
+
+
 def invoke_external_agent(
     agent_id: str, *, task: str, shared_context: str, conversation_id: str,
     timeout_seconds: int = 25, idempotency_key: str | None = None,
@@ -47,6 +52,8 @@ def invoke_external_agent(
     endpoint = matches[0]["endpoint"]
     prefix = _env_prefix(agent_id)
     token = os.getenv(f"{prefix}_TOKEN", "").strip()
+    if not token:
+        raise ValueError(f"External agent {agent_id} has no authentication token configured")
     payload = {
         "protocol": "nexus-a2a/1",
         "conversation_id": conversation_id,
@@ -64,9 +71,14 @@ def invoke_external_agent(
         headers=headers, method="POST",
     )
     try:
-        with urlopen(request, timeout=max(3, min(int(timeout_seconds), 30))) as response:
+        opener = build_opener(_NoRedirect())
+        with opener.open(request, timeout=max(3, min(int(timeout_seconds), 30))) as response:
             raw = response.read(512_000).decode("utf-8", errors="replace")
-    except (HTTPError, URLError, TimeoutError) as error:
+    except HTTPError as error:
+        raise RuntimeError(
+            f"External agent {agent_id} returned HTTP {error.code}; redirects are not followed"
+        ) from None
+    except (URLError, TimeoutError) as error:
         raise RuntimeError(f"External agent {agent_id} request failed: {type(error).__name__}") from None
     try:
         data = json.loads(raw)
