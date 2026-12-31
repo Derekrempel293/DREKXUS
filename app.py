@@ -632,6 +632,9 @@ def new_csrf_token():
 
 @app.before_request
 def enforce_owner_authentication():
+    # External agents authenticate with their own per-agent bearer token.
+    if request.endpoint == "external_agent_inbox":
+        return None
     if not AUTH_READY:
         return jsonify({"error": "Security is not configured. Set APP_SECRET and DREKXUS_PASSWORD_HASH in Vercel, then redeploy."}), 503
     if request.endpoint in {"login", "logout"}:
@@ -1192,34 +1195,49 @@ def background_task_status(task_id):
     })
 
 
+@app.route("/api/agents/<agent_id>/inbox", methods=["POST"])
+def external_agent_inbox(agent_id):
+    """Authenticated inbound bridge for configured external agents."""
+    configured_ids = {
+        item["agent_id"] for item in nexus_connectors.configured_external_agents()
+    }
+    if agent_id not in configured_ids:
+        return jsonify({"error": "External agent is not configured."}), 404
+    authorization = request.headers.get("Authorization", "")
+    supplied_token = authorization[7:].strip() if authorization.startswith("Bearer ") else ""
+    if not nexus_connectors.verify_external_agent_token(agent_id, supplied_token):
+        return jsonify({"error": "Invalid agent credentials."}), 401
+    if request.content_length and request.content_length > 40000:
+        return jsonify({"error": "Message payload is too large."}), 413
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or data.get("protocol") != "nexus-a2a/1":
+        return jsonify({"error": "Expected a nexus-a2a/1 JSON message."}), 400
+    recipient = str(data.get("recipient", "")).strip()
+    if recipient not in AGENTS:
+        return jsonify({"error": "Recipient must be a registered internal department."}), 400
+    message_type = str(data.get("message_type", "peer_task")).strip()
+    if message_type not in {"peer_task", "peer_report", "peer_response"}:
+        return jsonify({"error": "Unsupported peer message type."}), 400
+    payload = data.get("payload")
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Message payload must be a JSON object."}), 400
+    conversation_id = str(data.get("conversation_id") or uuid.uuid4()).strip()
+    if not conversation_id or len(conversation_id) > 120:
+        return jsonify({"error": "Invalid conversation identifier."}), 400
+    message_id = nexus_network.publish_message(
+        engine,
+        sender_id=agent_id,
+        recipient_id=recipient,
+        message_type=message_type,
+        payload=payload,
+        conversation_id=conversation_id,
+    )
+    return jsonify({"accepted": True, "message_id": message_id, "status": "queued"}), 202
+
+
 @app.route("/api/messages/<message_id>")
 def message_status(message_id):
     """Owner-authenticated delivery receipt and peer response lookup."""
     with engine.connect() as db:
         message = db.execute(
             select(nexus_network.messages).where(
-                nexus_network.messages.c.message_id == message_id
-            )
-        ).mappings().first()
-    if message is None:
-        return jsonify({"error": "Message not found."}), 404
-    payload = message["payload"] or {}
-    return jsonify({
-        "message_id": message["message_id"],
-        "conversation_id": message["conversation_id"],
-        "sender_id": message["sender_id"],
-        "recipient_id": message["recipient_id"],
-        "message_type": message["message_type"],
-        "status": message["status"],
-        "response": payload.get("agent_response") or payload.get("external_response"),
-        "response_received_at": payload.get("response_received_at"),
-        "created_at": message["created_at"].isoformat() if message["created_at"] else None,
-    })
-
-
-@app.route("/api/memory")
-def memory_status():
-
-    return jsonify({
-        "count": count_memory(),
-        "persistent": PERSISTENT_DB,
