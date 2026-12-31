@@ -8,6 +8,7 @@ from openai import OpenAI
 
 import nexus_error_memory
 import nexus_network
+import nexus_connectors
 import uuid
 
 # =====================================================
@@ -274,6 +275,17 @@ try:
             permissions=["read_shared_reports", "write_own_reports"],
             version="internal-1",
         )
+    for external in nexus_connectors.configured_external_agents():
+        nexus_network.register_agent(
+            engine,
+            agent_id=external["agent_id"],
+            display_name=external["agent_id"],
+            provider="owner_configured_https",
+            endpoint=external["endpoint"],
+            capabilities=["external_agent", "collaboration"],
+            permissions=["receive_scoped_tasks", "return_reports"],
+            version="nexus-a2a/1",
+        )
 except Exception as error:
     app.logger.exception("NEXUS network initialization failed: %s", error)
 
@@ -429,7 +441,7 @@ def run_collaboration_network(message, image_data=None):
         return run_agent(message, "central", image_data=image_data), [], 0
 
     conversation_id = str(uuid.uuid4())
-    specialist_ids = [agent_id for agent_id in AGENTS if agent_id != "central"]
+    specialist_ids = [agent_id for agent_id in AGENTS if agent_id != "central"] + [item["agent_id"] for item in nexus_connectors.configured_external_agents()]
     reports = []
     message_count = 0
 
@@ -445,14 +457,38 @@ def run_collaboration_network(message, image_data=None):
             "Do not simply repeat earlier work.\\n\\n"
             + (shared_reports or "You are the first specialist; establish an independent baseline.")
         )
-        report = run_agent(
-            message,
-            agent_id,
-            image_data=image_data if index == 0 else None,
-            extra_context=peer_context,
-        )
+        if agent_id in AGENTS:
+            report = run_agent(
+                message,
+                agent_id,
+                image_data=image_data if index == 0 else None,
+                extra_context=peer_context,
+            )
+        else:
+            try:
+                report = nexus_connectors.invoke_external_agent(
+                    agent_id,
+                    task=message,
+                    shared_context=peer_context,
+                    conversation_id=conversation_id,
+                )
+            except Exception as connector_error:
+                report = f"External agent unavailable ({type(connector_error).__name__}); no response received."
+                try:
+                    nexus_error_memory.record_error(
+                        engine,
+                        component="external_agent.connector",
+                        error_type=type(connector_error).__name__,
+                        message=str(connector_error),
+                        agent_id=agent_id,
+                        environment=os.getenv("APP_ENV", "production"),
+                        context={"conversation_id": conversation_id},
+                    )
+                except Exception:
+                    app.logger.exception("Could not persist external agent connector error")
         reports.append({"agent": agent_id, "report": report})
-        save_memory(agent_id, "shared_network_report", report)
+        if agent_id in AGENTS:
+            save_memory(agent_id, "shared_network_report", report)
         recipient_id = specialist_ids[index + 1] if index + 1 < len(specialist_ids) else "central"
         try:
             nexus_network.publish_message(
