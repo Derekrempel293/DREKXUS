@@ -58,6 +58,28 @@ class NexusNetworkTests(unittest.TestCase):
         selected = nexus_network.select_fair_agent(self.engine, ["creator"])
         self.assertEqual(selected["agent_id"], "creator")
 
+    def test_inbound_peer_idempotency_prevents_duplicate_messages(self):
+        args = {
+            "sender_id": "MUSE",
+            "recipient_id": "research",
+            "message_type": "peer_task",
+            "payload": {"task": "Review this"},
+            "conversation_id": "conversation-9",
+            "idempotency_key": "muse-message-123",
+        }
+        first_id, first_created = nexus_network.publish_idempotent_message(self.engine, **args)
+        second_id, second_created = nexus_network.publish_idempotent_message(self.engine, **args)
+        self.assertTrue(first_created)
+        self.assertFalse(second_created)
+        self.assertEqual(first_id, second_id)
+        with self.engine.connect() as conn:
+            count = conn.execute(
+                nexus_network.messages.select().where(
+                    nexus_network.messages.c.sender_id == "MUSE"
+                )
+            ).all()
+        self.assertEqual(len(count), 1)
+
     def test_approval_required_tasks_are_not_queued_for_execution(self):
         task_id = nexus_network.enqueue_task(
             self.engine, title="Publish", description="Publish content",
