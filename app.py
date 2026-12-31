@@ -37,14 +37,53 @@ AUTH_READY = bool(app.secret_key and len(app.secret_key) >= 32 and PASSWORD_HASH
 # Provider keys stay server-side in Vercel Environment Variables.
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-gemini_client = (
-    OpenAI(
-        api_key=GEMINI_API_KEY,
-        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-    )
-    if GEMINI_API_KEY
-    else None
+GEMINI_BASE_URL = os.getenv(
+    "GEMINI_BASE_URL",
+    "https://generativelanguage.googleapis.com/v1beta/openai/",
 )
+gemini_client = (
+    OpenAI(api_key=GEMINI_API_KEY, base_url=GEMINI_BASE_URL)
+    if GEMINI_API_KEY else None
+)
+
+# Each department has an independent runtime configuration and client.
+# Give a department its own API key/base URL/model to make its model runtime
+# genuinely separate. The shared Gemini fallback preserves backwards
+# compatibility but is explicitly reported as shared, not independent.
+def build_agent_runtimes(agent_ids):
+    runtimes = {}
+    for agent_id in agent_ids:
+        prefix = "AGENT_" + agent_id.upper()
+        key = os.getenv(prefix + "_API_KEY")
+        base_url = os.getenv(prefix + "_BASE_URL")
+        model = os.getenv(prefix + "_MODEL")
+        if key:
+            provider = os.getenv(prefix + "_PROVIDER", "openai_compatible")
+            if not base_url:
+                base_url = (
+                    GEMINI_BASE_URL if provider.lower() == "gemini"
+                    else "https://api.openai.com/v1"
+                )
+            runtimes[agent_id] = {
+                "client": OpenAI(api_key=key, base_url=base_url),
+                "model": model or (GEMINI_MODEL if provider.lower() == "gemini" else "gpt-4.1-mini"),
+                "provider": provider,
+                "independent": True,
+            }
+        elif gemini_client:
+            runtimes[agent_id] = {
+                "client": gemini_client,
+                "model": GEMINI_MODEL,
+                "provider": "gemini_shared_fallback",
+                "independent": False,
+            }
+        else:
+            runtimes[agent_id] = {
+                "client": None, "model": None, "provider": "unconfigured",
+                "independent": False,
+            }
+    return runtimes
+
 
 
 # =====================================================
@@ -271,7 +310,7 @@ try:
             engine,
             agent_id=agent_id,
             display_name=agent_config["name"],
-            provider="gemini_shared_runtime",
+            provider=AGENT_RUNTIMES.get(agent_id, {}).get("provider", "unconfigured"),
             capabilities=[agent_id, "collaboration", "shared_memory"],
             permissions=["read_shared_reports", "write_own_reports"],
             version="internal-1",
@@ -324,6 +363,9 @@ def select_department(message):
     return matches[0] if matches else "central"
 
 
+AGENT_RUNTIMES = build_agent_runtimes(AGENTS.keys())
+
+
 # =====================================================
 # AI ENGINE
 # =====================================================
@@ -333,20 +375,17 @@ def run_agent(message, department="central", image_data=None, extra_context=None
     if department not in AGENTS:
         department = "central"
 
-    active_client = gemini_client
-    active_name = "Gemini"
-    preferred_models = [
-        GEMINI_MODEL,
-        "gemini-3.5-flash-lite",
-        "gemini-3.1-flash-lite",
-        "gemini-helium",
-        "gemini-flash-latest",
-    ]
+    runtime = AGENT_RUNTIMES.get(department, {})
+    active_client = runtime.get("client")
+    active_name = runtime.get("provider", "unconfigured")
+    configured_model = runtime.get("model")
+    preferred_models = [configured_model] if configured_model else []
 
     if not active_client:
         setup_message = (
-            "DREKXUS is running, but Gemini is not connected yet. "
-            "Add GEMINI_API_KEY server-side in Vercel Environment Variables, then redeploy."
+            f"DREKXUS department '{department}' has no model runtime configured. "
+            f"Add AGENT_{department.upper()}_API_KEY and its model settings, "
+            "or configure GEMINI_API_KEY as the shared fallback, then redeploy."
         )
         save_memory(department, "user", message)
         log_activity(department, message)
@@ -409,7 +448,7 @@ IMPORTANT OPERATING RULES:
             try:
                 nexus_error_memory.record_error(
                     engine,
-                    component="gemini.chat_completion",
+                    component=f"{active_name}.chat_completion",
                     error_type=type(error).__name__,
                     message=str(error),
                     agent_id=department,
