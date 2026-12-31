@@ -6,6 +6,8 @@ from datetime import datetime
 from flask import Flask, request, jsonify, render_template_string, redirect, url_for, session
 from openai import OpenAI
 
+import nexus_error_memory
+
 # =====================================================
 # DREKXUS AI — CENTRAL INTELLIGENCE
 # =====================================================
@@ -257,6 +259,10 @@ def log_activity(department, event):
 
 
 initialize_database()
+try:
+    nexus_error_memory.initialize(engine)
+except Exception as error:
+    app.logger.exception("NEXUS error-memory initialization failed: %s", error)
 
 # =====================================================
 # CENTRAL INTELLIGENCE — DEPARTMENT SELECTION
@@ -374,7 +380,19 @@ IMPORTANT OPERATING RULES:
             if answer:
                 break
         except Exception as error:
-            print(f"{active_name} request failed for {model_name}: {error}")
+            try:
+                nexus_error_memory.record_error(
+                    engine,
+                    component="gemini.chat_completion",
+                    error_type=type(error).__name__,
+                    message=str(error),
+                    agent_id=department,
+                    environment=os.getenv("APP_ENV", "production"),
+                    context={"model": model_name},
+                )
+            except Exception:
+                app.logger.exception("NEXUS could not persist provider error")
+            app.logger.warning("%s request failed for %s (%s)", active_name, model_name, type(error).__name__)
     if not answer:
         save_memory(department, "user", message)
         log_activity(department, message)
