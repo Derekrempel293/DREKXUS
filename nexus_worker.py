@@ -378,6 +378,7 @@ def _run_task_with_gemini(task: dict[str, Any]) -> tuple[str, str]:
         "Do not claim to have executed code, browsed the web, contacted agents, or "
         "changed anything. Provide a useful result, assumptions, uncertainties and "
         "suggested verification steps.\n\n"
+        f"Assigned specialist: {str(task.get('assigned_agent_id', 'central'))[:120]}\n"
         f"Task title: {str(task.get('title', ''))[:240]}\n"
         f"Requested capabilities: {', '.join(str(x) for x in capabilities)[:1000]}\n"
         f"Task description:\n{str(task.get('description', ''))[:12000]}"
