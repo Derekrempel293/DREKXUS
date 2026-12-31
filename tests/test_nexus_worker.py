@@ -101,7 +101,7 @@ class NexusWorkerTests(unittest.TestCase):
         self.assertEqual(invoke.call_count, 2)
 
     def test_worker_alternates_between_task_and_message_queues(self):
-        with patch.object(nexus_worker, "process_task_one", return_value={"status": "completed", "kind": "task"}) as task_run, \\
+        with patch.object(nexus_worker, "process_task_one", return_value={"status": "completed", "kind": "task"}) as task_run, \
              patch.object(nexus_worker, "process_one", return_value={"status": "delivered", "kind": "message"}) as message_run:
             first = nexus_worker.process_next_work(self.engine)
             second = nexus_worker.process_next_work(self.engine)
@@ -111,7 +111,7 @@ class NexusWorkerTests(unittest.TestCase):
         self.assertEqual(message_run.call_count, 1)
 
     def test_worker_fallback_rotates_from_idle_queue(self):
-        with patch.object(nexus_worker, "process_task_one", return_value={"status": "idle"}) as task_run, \\
+        with patch.object(nexus_worker, "process_task_one", return_value={"status": "idle"}) as task_run, \
              patch.object(nexus_worker, "process_one", return_value={"status": "delivered", "kind": "message"}) as message_run:
             result = nexus_worker.process_next_work(self.engine)
         self.assertEqual(result["kind"], "message")
