@@ -766,6 +766,14 @@ button:disabled {
     <div id="answer">DREKXUS is ready for your instructions.</div>
 </div>
 
+<div class="chat">
+    <h3>Background Mission Queue</h3>
+    <p class="small">Queue research, planning or drafting missions. DREKXUS can process them while you are away when the separate worker is running.</p>
+    <textarea id="backgroundMission" placeholder="Describe a mission for DREKXUS to work on in the background..."></textarea>
+    <button id="queueMissionButton" type="button" onclick="queueBackgroundMission()">QUEUE BACKGROUND MISSION</button>
+    <div id="backgroundMissionStatus" class="small">No background mission submitted.</div>
+</div>
+
 <script>
 const csrfToken = {{ csrf_token|tojson }};
 let selectedImage = null;
@@ -865,6 +873,55 @@ async function sendMessage() {
     button.disabled = false;
     button.textContent = "SEND COMMAND";
 }
+
+async function queueBackgroundMission() {
+    const field = document.getElementById("backgroundMission");
+    const button = document.getElementById("queueMissionButton");
+    const status = document.getElementById("backgroundMissionStatus");
+    const description = field.value.trim();
+    if (!description) { status.textContent = "Describe the mission first."; return; }
+    button.disabled = true;
+    button.textContent = "QUEUEING...";
+    status.textContent = "Saving mission to the persistent task queue...";
+    try {
+        const response = await fetch("/api/tasks", {
+            method: "POST",
+            headers: {"Content-Type": "application/json", "X-CSRF-Token": csrfToken},
+            body: JSON.stringify({
+                title: description.slice(0, 100),
+                description,
+                required_capabilities: ["general"]
+            })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Could not queue mission.");
+        status.textContent = data.message + " ID: " + data.task_id;
+        field.value = "";
+        if (data.status === "queued") {
+            let checks = 0;
+            while (checks < 12) {
+                await new Promise(resolve => setTimeout(resolve, 5000));
+                const check = await fetch("/api/tasks/" + encodeURIComponent(data.task_id));
+                const task = await check.json();
+                if (!check.ok) break;
+                status.textContent = "Mission status: " + task.status + " · ID: " + data.task_id;
+                if (["completed", "failed", "awaiting_approval"].includes(task.status)) {
+                    if (task.result && task.result.response) {
+                        status.textContent += " · Result: " + task.result.response;
+                    }
+                    break;
+                }
+                checks += 1;
+            }
+        }
+    } catch (error) {
+        status.textContent = "Queue error: " + error.message;
+    } finally {
+        button.disabled = false;
+        button.textContent = "QUEUE BACKGROUND MISSION";
+    }
+}
+
 </script>
 
 </body>
