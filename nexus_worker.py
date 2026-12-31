@@ -442,6 +442,13 @@ def process_task_one(
     if candidate is None:
         return {"status": "idle"}
 
+    selected_agent = nexus_network.select_fair_agent(
+        engine, candidate.get("required_capabilities") or []
+    )
+    if selected_agent is None:
+        return {"status": "idle", "reason": "no_internal_agent_available"}
+    candidate["assigned_agent_id"] = selected_agent["agent_id"]
+
     task_id = candidate["task_id"]
     attempt_id = str(uuid.uuid4())
     with engine.begin() as conn:
@@ -450,7 +457,11 @@ def process_task_one(
                 nexus_network.tasks.c.task_id == task_id,
                 nexus_network.tasks.c.status == "queued",
                 nexus_network.tasks.c.requires_approval.is_(False),
-            ).values(status="processing", updated_at=now)
+            ).values(
+                status="processing",
+                assigned_agent_id=candidate["assigned_agent_id"],
+                updated_at=now,
+            )
         )
         if claimed.rowcount != 1:
             return {"status": "busy"}
@@ -479,7 +490,11 @@ def process_task_one(
                 details={"attempt": attempt_number, "model": model},
                 created_at=utcnow(),
             ))
-        return {"status": "completed", "task_id": task_id, "attempt": attempt_number}
+        return {
+            "status": "completed", "task_id": task_id,
+            "assigned_agent_id": candidate["assigned_agent_id"],
+            "attempt": attempt_number,
+        }
     except Exception as error:
         retry = attempt_number < max_attempts
         with engine.begin() as conn:
