@@ -238,6 +238,9 @@ Recommend safer alternatives.
     }
 }
 
+# Initialize every department runtime before database registration or worker setup.
+AGENT_RUNTIMES = build_agent_runtimes(AGENTS.keys())
+
 # =====================================================
 # DATABASE — PERSISTENT MEMORY
 # =====================================================
@@ -377,7 +380,6 @@ def select_department(message):
     return matches[0] if matches else "central"
 
 
-AGENT_RUNTIMES = build_agent_runtimes(AGENTS.keys())
 
 
 # =====================================================
