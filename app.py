@@ -9,6 +9,7 @@ from flask import Flask, request, jsonify, render_template_string, redirect, url
 from openai import OpenAI
 
 import nexus_error_memory
+import nexus_knowledge
 import nexus_network
 import nexus_connectors
 import uuid
@@ -322,6 +323,7 @@ initialize_database()
 try:
     nexus_error_memory.initialize(engine)
     nexus_network.initialize(engine)
+    nexus_knowledge.initialize(engine)
     for agent_id, agent_config in AGENTS.items():
         nexus_network.register_agent(
             engine,
@@ -415,6 +417,18 @@ def run_agent(message, department="central", image_data=None, extra_context=None
         f"{item['department']} {item['role']}: {item['message']}"
         for item in memories
     ])
+    try:
+        shared_items = nexus_knowledge.retrieve_knowledge(
+            engine, query=message, department=department, limit=8
+        )
+        shared_knowledge_context = "\n".join(
+            f"- {item['title']}: {item['content']} "
+            f"(verified by {item['verified_by']}; note: {item['verification_note']})"
+            for item in shared_items
+        )
+    except Exception:
+        app.logger.exception("NEXUS shared knowledge retrieval failed")
+        shared_knowledge_context = ""
 
     instructions = f"""
 You are an independent specialist runtime inside the DREKXUS network.
@@ -429,6 +443,9 @@ SPECIALIST INSTRUCTIONS:
 
 MEMORY FROM PREVIOUS CONVERSATIONS:
 {memory_context}
+
+VERIFIED SHARED KNOWLEDGE (may be empty; verify context before relying on it):
+{shared_knowledge_context}
 
 CENTRAL COORDINATION NOTES:
 {extra_context or "No additional specialist reports supplied."}
@@ -1151,6 +1168,61 @@ def status():
     })
 
 
+
+
+@app.route("/api/knowledge", methods=["GET", "POST"])
+def shared_knowledge_api():
+    """Owner-authenticated shared knowledge search and draft submission."""
+    if request.method == "GET":
+        items = nexus_knowledge.retrieve_knowledge(
+            engine,
+            query=request.args.get("q", ""),
+            department=request.args.get("department"),
+            limit=request.args.get("limit", 20),
+        )
+        return jsonify({"items": items, "count": len(items)})
+    data = request.get_json(silent=True) or {}
+    try:
+        result = nexus_knowledge.submit_knowledge(
+            engine,
+            title=data.get("title", ""),
+            content=data.get("content", ""),
+            source_agent=str(data.get("source_agent", "owner")),
+            provenance=data.get("provenance", {"kind": "owner_submission"}),
+            scope=str(data.get("scope", "global")),
+            confidence=data.get("confidence", 0.5),
+        )
+    except (TypeError, ValueError) as error:
+        return jsonify({"error": str(error)}), 400
+    return jsonify(result), 201 if result["created"] else 200
+
+
+@app.route("/api/knowledge/<knowledge_id>/verify", methods=["POST"])
+def verify_shared_knowledge(knowledge_id):
+    data = request.get_json(silent=True) or {}
+    try:
+        verified = nexus_knowledge.verify_knowledge(
+            engine, knowledge_id=knowledge_id, reviewer_id="owner_session",
+            verification_note=data.get("verification_note", ""),
+        )
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+    return (jsonify({"verified": True}) if verified
+            else (jsonify({"error": "Draft not found or already reviewed."}), 404))
+
+
+@app.route("/api/knowledge/<knowledge_id>/reject", methods=["POST"])
+def reject_shared_knowledge(knowledge_id):
+    data = request.get_json(silent=True) or {}
+    try:
+        rejected = nexus_knowledge.reject_knowledge(
+            engine, knowledge_id=knowledge_id, reviewer_id="owner_session",
+            reason=data.get("reason", ""),
+        )
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+    return (jsonify({"rejected": True}) if rejected
+            else (jsonify({"error": "Draft not found or already reviewed."}), 404))
 
 
 @app.route("/api/tasks", methods=["POST"])
