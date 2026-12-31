@@ -1235,6 +1235,31 @@ def external_agent_inbox(agent_id):
     return jsonify({"accepted": True, "message_id": message_id, "status": "queued"}), 202
 
 
+@app.route("/api/agents/<agent_id>/messages/<message_id>")
+def external_agent_message_status(agent_id, message_id):
+    """Let an external sender retrieve the result of its own inbound message."""
+    authorization = request.headers.get("Authorization", "")
+    supplied_token = authorization[7:].strip() if authorization.startswith("Bearer ") else ""
+    if not nexus_connectors.verify_external_agent_token(agent_id, supplied_token):
+        return jsonify({"error": "Invalid agent credentials."}), 401
+    with engine.connect() as db:
+        message = db.execute(
+            select(nexus_network.messages).where(
+                nexus_network.messages.c.message_id == message_id,
+                nexus_network.messages.c.sender_id == agent_id,
+            )
+        ).mappings().first()
+    if message is None:
+        return jsonify({"error": "Message not found."}), 404
+    payload = message["payload"] or {}
+    return jsonify({
+        "message_id": message["message_id"],
+        "status": message["status"],
+        "response": payload.get("agent_response"),
+        "response_received_at": payload.get("response_received_at"),
+    })
+
+
 @app.route("/api/messages/<message_id>")
 def message_status(message_id):
     """Owner-authenticated delivery receipt and peer response lookup."""
