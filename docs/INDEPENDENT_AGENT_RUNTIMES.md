@@ -24,6 +24,8 @@ The runtime adapter currently supports OpenAI-compatible chat-completions APIs. 
 
 ## Independence levels
 
+Central Intelligence must have a working runtime because it performs the final synthesis. If Central is not configured, the network refuses to start a multi-agent run rather than spend provider calls and then fail at synthesis.
+
 - **Independent model runtime:** unique department API key + model + provider endpoint. This is the target configuration.
 - **Shared fallback:** if an agent-specific key is absent, it may use the legacy `GEMINI_API_KEY` runtime. Status reports this as `gemini_shared_fallback` and `independent: false`.
 - **Unconfigured:** neither agent-specific nor shared credentials exist; the department cannot generate a model response.
