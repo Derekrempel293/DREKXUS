@@ -6,7 +6,8 @@ The worker is a separate long-running process. It polls the persistent Neon
 Postgres queue and:
 
 - Executes queued, non-approval tasks using the configured Gemini API.
-- Delivers queued messages only to explicitly configured external HTTPS agents.
+- Delivers queued messages to internal specialist runtimes and explicitly configured external HTTPS agents.
+- Stores the receiving agent's response on the original durable message so the sender can retrieve a receipt.
 - Retries transient failures with bounded exponential backoff.
 - Recovers tasks/messages left in a processing state after a worker interruption.
 - Writes audit events and a heartbeat used by `/api/status`.
@@ -17,8 +18,11 @@ messages, falling back to the other queue when the preferred queue is empty.
 Internal tasks are routed to the best matching internal specialist and then to
 the least-assigned eligible specialist. External messages prioritize peers
 with fewer successful deliveries. This balances assignment counts; it does not
-create separate model capacity. Internal departments currently share the same
-Gemini provider and remain subject to its quota and concurrency limits.
+create separate model capacity. Internal departments can use their own `AGENT_<DEPARTMENT>_API_KEY`,
+`AGENT_<DEPARTMENT>_BASE_URL`, `AGENT_<DEPARTMENT>_MODEL` and optional
+`AGENT_<DEPARTMENT>_PROVIDER` settings. If a department-specific key is absent,
+the legacy Gemini fallback is used and is not considered independent. Each
+provider still has its own quota and concurrency limits.
 
 The task runner is a reasoning/drafting worker only. It has no browser, shell,
 GitHub, payment, deployment, or account-management tools. It does not execute
@@ -32,18 +36,44 @@ requests using the supplied `idempotency_key` (the durable message ID).
 
 - `DATABASE_URL`: Neon Postgres connection string.
 - `GEMINI_API_KEY`: Google Gemini API key.
-- `GEMINI_MODEL`: optional; defaults to the model configured in the worker.
+- `GEMINI_MODEL`: optional legacy shared-fallback model.
+- Per-department independent model credentials: see
+  [INDEPENDENT_AGENT_RUNTIMES.md](INDEPENDENT_AGENT_RUNTIMES.md).
 - `NEXUS_WORKER_ID`: optional unique worker name; defaults to `worker-1`.
 
 For external agents only, also configure:
 
 - `NEXUS_EXTERNAL_AGENTS=MUSE,DINGUS`
-- `NEXUS_AGENT_MUSE_URL` and optional `NEXUS_AGENT_MUSE_TOKEN`
-- `NEXUS_AGENT_DINGUS_URL` and optional `NEXUS_AGENT_DINGUS_TOKEN`
+- `NEXUS_AGENT_MUSE_URL` and required `NEXUS_AGENT_MUSE_TOKEN`
+- `NEXUS_AGENT_DINGUS_URL` and required `NEXUS_AGENT_DINGUS_TOKEN`
 
-Use real HTTPS endpoints issued by the owners of those agents. Never commit
-tokens or paste them into source code. A configured URL is not proof of a live
-connection; test each integration before relying on it.
+Use real HTTPS endpoints issued by the owners of those agents. Each peer must
+have a unique bearer token. Redirects are rejected so authorization headers
+cannot be forwarded to a different host. Never commit tokens or paste them into
+source code. A configured endpoint is not proof of a live connection; test each
+integration before relying on it.
+
+### Bidirectional peer protocol
+
+External agents can send a task/report to an internal DREKXUS department:
+
+- `POST /api/agents/<AGENT_ID>/inbox`
+- Header: `Authorization: Bearer <that agent's token>`
+- JSON: `{"protocol":"nexus-a2a/1","conversation_id":"...","recipient":"research","message_type":"peer_task","payload":{"task":"...","shared_context":"..."}}`
+
+The endpoint returns HTTP 202 with a durable `message_id`. The peer can poll
+its own response using `GET /api/agents/<AGENT_ID>/messages/<message_id>`
+with the same bearer token. The result progresses from `queued` to
+`processing` to `delivered`; the response is populated when the assigned
+internal agent finishes. Supported message types are `peer_task`,
+`peer_report` and `peer_response`. The owner can inspect delivery receipts
+at `GET /api/messages/<message_id>` after signing in.
+
+DREKXUS sends work to external peers using the same `nexus-a2a/1` protocol.
+External receivers should return JSON containing a non-empty `response`,
+`result` or `message` field and should deduplicate using `idempotency_key`.
+The worker uses at-least-once delivery; a network timeout can occur after a
+remote agent has processed a request, so idempotency handling is essential.
 
 ## Run locally or on a persistent worker host
 
