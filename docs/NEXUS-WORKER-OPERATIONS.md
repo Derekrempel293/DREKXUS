@@ -59,9 +59,9 @@ External agents can send a task/report to an internal DREKXUS department:
 
 - `POST /api/agents/<AGENT_ID>/inbox`
 - Header: `Authorization: Bearer <that agent's token>`
-- JSON: `{"protocol":"nexus-a2a/1","conversation_id":"...","recipient":"research","message_type":"peer_task","payload":{"task":"...","shared_context":"..."}}`
+- JSON: `{"protocol":"nexus-a2a/1","conversation_id":"...","idempotency_key":"unique-peer-message-id","recipient":"research","message_type":"peer_task","payload":{"task":"...","shared_context":"..."}}`
 
-The endpoint returns HTTP 202 with a durable `message_id`. The peer can poll
+The endpoint requires a stable `idempotency_key` (1-200 characters) and returns HTTP 202 with a durable `message_id`. Re-sending the same sender/key returns the original message ID rather than creating a duplicate. The peer can poll
 its own response using `GET /api/agents/<AGENT_ID>/messages/<message_id>`
 with the same bearer token. The result progresses from `queued` to
 `processing` to `delivered`; the response is populated when the assigned
