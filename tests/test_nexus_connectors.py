@@ -1,0 +1,28 @@
+import os
+import unittest
+from unittest.mock import patch
+import nexus_connectors
+
+
+class NexusConnectorTests(unittest.TestCase):
+    def test_only_owner_configured_https_endpoints_are_listed(self):
+        env = {
+            "NEXUS_EXTERNAL_AGENTS": "MUSE,DINGUS,UNSAFE",
+            "NEXUS_AGENT_MUSE_URL": "https://muse.example/agent",
+            "NEXUS_AGENT_DINGUS_URL": "https://dingus.example/a2a",
+            "NEXUS_AGENT_UNSAFE_URL": "http://unsafe.example/agent",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            configured = nexus_connectors.configured_external_agents()
+        self.assertEqual([item["agent_id"] for item in configured], ["MUSE", "DINGUS"])
+
+    def test_unconfigured_agent_cannot_be_invoked(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(ValueError):
+                nexus_connectors.invoke_external_agent(
+                    "MUSE", task="test", shared_context="", conversation_id="test"
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()
