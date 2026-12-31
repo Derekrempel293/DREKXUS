@@ -171,9 +171,44 @@ def search_known_errors(engine: Engine, *, component: str | None = None,
     return [dict(row) for row in rows]
 
 def active_rules_for(engine: Engine, *, component: str) -> list[dict[str, Any]]:
+    """Return only enabled rules backed by a lesson explicitly marked verified."""
     with engine.connect() as conn:
-        rows = conn.execute(select(prevention_rules).where(
-            prevention_rules.c.component == component,
-            prevention_rules.c.enabled.is_(True),
-        )).mappings().all()
+        query = (
+            select(prevention_rules)
+            .select_from(
+                prevention_rules.join(
+                    lessons,
+                    prevention_rules.c.fingerprint == lessons.c.fingerprint,
+                )
+            )
+            .where(
+                prevention_rules.c.component == component,
+                prevention_rules.c.enabled.is_(True),
+                lessons.c.verified.is_(True),
+            )
+            .order_by(prevention_rules.c.created_at.desc())
+            .limit(10)
+        )
+        rows = conn.execute(query).mappings().all()
     return [dict(row) for row in rows]
+
+
+def verified_prevention_context(
+    engine: Engine, *, component: str, max_chars: int = 2400
+) -> str:
+    """Format a small, bounded prompt section from verified prevention rules only."""
+    rules = active_rules_for(engine, component=component)
+    if not rules:
+        return "No verified prevention rules are recorded for this component."
+    entries = []
+    remaining = max(0, min(int(max_chars), 6000))
+    for rule in rules:
+        text_value = " ".join(str(rule.get("rule_text", "")).split())
+        if not text_value or remaining <= 0:
+            continue
+        entry = f"- {text_value[:700]}"
+        if len(entry) > remaining:
+            entry = entry[:remaining]
+        entries.append(entry)
+        remaining -= len(entry) + 1
+    return "\n".join(entries) or "No verified prevention rules are recorded for this component."
