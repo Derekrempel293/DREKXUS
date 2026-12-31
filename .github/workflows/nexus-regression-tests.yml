@@ -2,7 +2,7 @@ name: NEXUS regression tests
 
 on:
   pull_request:
-    branches: [main, master]
+    branches: [main, master, nexus-three-network-foundation]
   push:
     branches: [nexus-three-network-foundation]
   workflow_dispatch:
