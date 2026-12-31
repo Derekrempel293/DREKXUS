@@ -35,3 +35,10 @@ JSON envelope: `protocol=nexus-knowledge/1`, `batch_id`, `source_system`, and up
 ## Trust boundary
 
 Every received item is stored as `pending_review`. The sender's verification flag is provenance, not local verification. Received content is not automatically merged into active memory or prevention rules. Duplicate source IDs are ignored. There is no continuous background sync; pushes are explicit admin/owner actions. Review and any later activation remain local decisions.
+
+
+## Human review
+- `GET /api/knowledge/inbox` lists imported items for the authenticated owner.
+- `POST /api/knowledge/inbox/{inbox_id}/review` accepts JSON `{"decision":"approved"|"rejected","note":"..."}`.
+- Review is one-way from `pending_review`; repeat decisions are rejected.
+- Approval records reviewer, timestamp and note but does not create a local error lesson or prevention rule.
