@@ -1,5 +1,6 @@
 import os
 import secrets
+from concurrent.futures import ThreadPoolExecutor
 from werkzeug.security import check_password_hash
 from sqlalchemy import create_engine, text
 from datetime import datetime
@@ -792,13 +793,24 @@ def chat():
         if department == "central":
             matches = department_matches(message, limit=3)
             if matches:
-                specialist_reports = []
-                for index, specialist in enumerate(matches):
+                # Run independent specialists concurrently. The result order
+                # remains deterministic (matches order), while wall-clock latency
+                # approaches the slowest specialist rather than their summed latency.
+                def run_specialist(item):
+                    index, specialist = item
                     report = run_agent(
                         message or "Please analyze the attached image.",
                         specialist,
                         image_data=image_data if index == 0 else None
                     )
+                    return specialist, report
+
+                with ThreadPoolExecutor(max_workers=min(len(matches), 3)) as executor:
+                    specialist_results = list(executor.map(
+                        run_specialist, enumerate(matches)
+                    ))
+
+                for specialist, report in specialist_results:
                     departments_used.append(specialist)
                     specialist_reports.append(
                         f"\\n--- {AGENTS[specialist]['name']} report ---\\n{report}"
