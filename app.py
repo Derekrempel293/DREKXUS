@@ -957,6 +957,13 @@ def status():
         },
         "cloud_ai_connected": gemini_client is not None,
         "departments": list(AGENTS.keys()),
+        "agent_network": {
+            "internal_agents": len(AGENTS),
+            "internal_collaboration": "sequential_peer_review",
+            "external_agents_configured": [item["agent_id"] for item in nexus_connectors.configured_external_agents()],
+            "external_protocol": "nexus-a2a/1",
+            "persistent_message_bus": True
+        },
         "providers": {
             "gemini": {
                 "connected": gemini_client is not None,
