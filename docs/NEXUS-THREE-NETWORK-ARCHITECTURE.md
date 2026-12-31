@@ -54,3 +54,21 @@ Use Neon/Postgres for durable state, migrations for schema changes, Redis or a m
 
 ## Current repository facts
 The current app is a Flask application in `app.py`, uses a single Gemini OpenAI-compatible client, stores memories/activity in Neon Postgres when configured, and protects routes with a single-owner password session. This foundation must be preserved while services are introduced incrementally.
+
+
+## Implemented internal collaboration and external bridge
+
+The Flask central-chat path now runs every internal specialist in sequence. Each specialist receives the original task plus reports from earlier peers, can challenge or extend them, and saves its report into shared persistent memory. Central Intelligence synthesizes the complete report set. Peer reports are also written to the durable NEXUS message table with a shared conversation ID. This is synchronous request-time collaboration, not a background always-on agent swarm.
+
+The generic external bridge is implemented in `nexus_connectors.py`. It calls only owner-configured HTTPS endpoints and uses an optional bearer token stored in environment variables. An external agent must accept POST JSON using protocol `nexus-a2a/1` and return JSON containing `response`, `result`, or `message`. An endpoint is not considered connected merely because a name is listed.
+
+Configure external agents on the server (never in browser code):
+- `NEXUS_EXTERNAL_AGENTS=MUSE,DINGUS`
+- `NEXUS_AGENT_MUSE_URL=https://... `
+- `NEXUS_AGENT_MUSE_TOKEN=...`
+- `NEXUS_AGENT_DINGUS_URL=https://...`
+- `NEXUS_AGENT_DINGUS_TOKEN=...`
+
+Use the real HTTPS API endpoints and tokens issued by each agent owner. Do not put secrets in GitHub source, chat messages, memory, or client-side settings. MUSE and DINGUS remain disconnected until their actual compatible endpoints and credentials are configured.
+
+Every internal specialist currently uses the same configured Gemini runtime; the department personas are not independent model providers. Other model providers and apps require their own adapters, API access, and owner-approved credentials.
