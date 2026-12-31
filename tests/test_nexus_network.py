@@ -50,6 +50,14 @@ class NexusNetworkTests(unittest.TestCase):
         second = nexus_network.select_fair_agent(self.engine, ["general"])
         self.assertEqual(second["agent_id"], "logic")
 
+    def test_independent_provider_agents_are_eligible_for_fair_assignment(self):
+        nexus_network.register_agent(
+            self.engine, agent_id="creator", display_name="Creator",
+            provider="openai_compatible", capabilities=["creator", "collaboration"],
+        )
+        selected = nexus_network.select_fair_agent(self.engine, ["creator"])
+        self.assertEqual(selected["agent_id"], "creator")
+
     def test_approval_required_tasks_are_not_queued_for_execution(self):
         task_id = nexus_network.enqueue_task(
             self.engine, title="Publish", description="Publish content",
