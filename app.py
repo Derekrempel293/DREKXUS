@@ -1089,6 +1089,26 @@ def knowledge_exchange_inbox_list():
     return jsonify({"items": items, "activated": 0})
 
 
+
+@app.route("/api/knowledge/inbox/<inbox_id>/review", methods=["POST"])
+def knowledge_exchange_review(inbox_id):
+    if not session.get("authenticated"):
+        return jsonify({"error": "Authentication required"}), 401
+    data = request.get_json(silent=True) or {}
+    decision = str(data.get("decision", "")).strip().lower()
+    note = str(data.get("note", ""))[:1000]
+    try:
+        result = nexus_knowledge_exchange.review_item(
+            engine, inbox_id=inbox_id, decision=decision,
+            reviewer="owner_session", note=note,
+        )
+    except KeyError:
+        return jsonify({"error": "Knowledge item not found"}), 404
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 409
+    return jsonify(result)
+
+
 @app.route("/api/knowledge/push", methods=["POST"])
 def knowledge_exchange_push():
     if not session.get("authenticated"):
