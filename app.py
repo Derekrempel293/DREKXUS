@@ -535,6 +535,7 @@ def run_collaboration_network(message, image_data=None):
                     task=message,
                     shared_context=peer_context,
                     conversation_id=conversation_id,
+                    idempotency_key=f"{conversation_id}:{agent_id}",
                 )
             except Exception as connector_error:
                 report = f"External agent unavailable ({type(connector_error).__name__}); no response received."
