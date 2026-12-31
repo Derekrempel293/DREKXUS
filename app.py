@@ -1023,6 +1023,41 @@ def home():
     return render_template_string(HTML, agents=AGENTS, csrf_token=new_csrf_token())
 
 
+
+@app.route("/api/knowledge/inbox", methods=["POST"])
+def knowledge_exchange_inbox():
+    raw = request.get_data(cache=True)
+    if len(raw) > 1_500_000:
+        return jsonify({"error": "Knowledge batch too large"}), 413
+    authorization = request.headers.get("Authorization", "")
+    supplied_token = authorization[7:].strip() if authorization.startswith("Bearer ") else ""
+    expected_token = os.getenv("DREKXUS_KNOWLEDGE_TOKEN", "")
+    if not expected_token or not secrets.compare_digest(expected_token, supplied_token):
+        return jsonify({"error": "Invalid knowledge receiver credentials"}), 401
+    secret = os.getenv("NEXUS_KNOWLEDGE_SHARED_SECRET", "")
+    if not nexus_knowledge_exchange.verify_signature(
+        secret, raw, request.headers.get("X-Knowledge-Signature", "")
+    ):
+        return jsonify({"error": "Invalid knowledge signature"}), 401
+    try:
+        batch = json.loads(raw.decode("utf-8"))
+        result = nexus_knowledge_exchange.receive_batch(engine, batch)
+    except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
+        return jsonify({"error": "Invalid knowledge batch"}), 400
+    return jsonify(result), 202
+
+
+@app.route("/api/knowledge/push", methods=["POST"])
+def knowledge_exchange_push():
+    if not session.get("authenticated"):
+        return jsonify({"error": "Authentication required"}), 401
+    try:
+        result = nexus_knowledge_exchange.push_verified_lessons(engine)
+    except RuntimeError as error:
+        return jsonify({"error": str(error)}), 503
+    return jsonify(result)
+
+
 @app.route("/api/chat", methods=["POST"])
 def chat():
 
