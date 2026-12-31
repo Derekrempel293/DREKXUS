@@ -3,6 +3,7 @@ import json
 import os
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 import nexus_connectors
 
 
@@ -51,6 +52,30 @@ class NexusConnectorTests(unittest.TestCase):
         self.assertEqual(payload["message_type"], "peer_task")
         self.assertEqual(payload["conversation_id"], "conversation-123")
         self.assertEqual(payload["task"], "Research this")
+
+    def test_transient_peer_failure_retries_with_same_idempotency_key(self):
+        env = {
+            "NEXUS_EXTERNAL_AGENTS": "MUSE",
+            "NEXUS_AGENT_MUSE_URL": "https://muse.example/a2a",
+            "NEXUS_AGENT_MUSE_TOKEN": "test-token",
+        }
+        transient = HTTPError("https://muse.example/a2a", 503, "busy", {}, io.BytesIO())
+        response = io.BytesIO(b'{"response":"recovered"}')
+        opener = unittest.mock.Mock()
+        opener.open.side_effect = [transient, response]
+        with patch.dict(os.environ, env, clear=True):
+            with patch("nexus_connectors.build_opener", return_value=opener):
+                with patch("nexus_connectors.time.sleep"):
+                    result = nexus_connectors.invoke_external_agent(
+                        "MUSE", task="retry me", shared_context="",
+                        conversation_id="retry-conversation", idempotency_key="stable-id",
+                    )
+        self.assertEqual(result, "recovered")
+        self.assertEqual(opener.open.call_count, 2)
+        first = opener.open.call_args_list[0].args[0]
+        second = opener.open.call_args_list[1].args[0]
+        self.assertEqual(first.data, second.data)
+        self.assertEqual(json.loads(first.data)["idempotency_key"], "stable-id")
 
     def test_missing_peer_token_is_not_advertised_or_invokable(self):
         env = {
