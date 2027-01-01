@@ -14,7 +14,7 @@ APP_NAME = "DREKXUS AI"
 # Persistent memory: Neon Postgres via DATABASE_URL (Vercel Storage).
 # /tmp SQLite is only a boot fallback and is NOT persistent on Vercel.
 DATABASE_URL = os.getenv("DATABASE_URL", "")
-PERSISTENT_DB = bool(DATABASE_URL)
+PERSISTENT_DB = DATABASE_URL.startswith(("postgres://", "postgresql://", "postgresql+psycopg://"))
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = "postgresql+psycopg://" + DATABASE_URL[len("postgres://"): ]
 elif DATABASE_URL.startswith("postgresql://"):
