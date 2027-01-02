@@ -134,9 +134,14 @@ def recover_stale_claims(
             )
             # Close the stale attempt even if the message has already moved on,
             # but only report recovery when this attempt actually released a claim.
+            # A worker may have completed this attempt after the stale scan
+            # selected it. Never overwrite a terminal attempt state.
             conn.execute(
                 update(attempts)
-                .where(attempts.c.attempt_id == attempt["attempt_id"])
+                .where(
+                    attempts.c.attempt_id == attempt["attempt_id"],
+                    attempts.c.status == "processing",
+                )
                 .values(
                     status="abandoned",
                     error_type="WorkerInterrupted",
@@ -391,9 +396,14 @@ def recover_stale_task_claims(
                 )
                 .values(status=next_status, updated_at=utcnow())
             )
+            # Preserve a terminal result if the worker finished after the
+            # stale scan selected this attempt.
             conn.execute(
                 update(task_attempts)
-                .where(task_attempts.c.attempt_id == attempt["attempt_id"])
+                .where(
+                    task_attempts.c.attempt_id == attempt["attempt_id"],
+                    task_attempts.c.status == "processing",
+                )
                 .values(status="abandoned", error_type="WorkerInterrupted", finished_at=utcnow())
             )
             # Do not count or audit a recovery unless this attempt still owned
