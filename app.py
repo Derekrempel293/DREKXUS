@@ -14,7 +14,7 @@ APP_NAME = "DREKXUS AI"
 # Persistent memory: Neon Postgres via DATABASE_URL (Vercel Storage).
 # /tmp SQLite is only a boot fallback and is NOT persistent on Vercel.
 DATABASE_URL = os.getenv("DATABASE_URL", "")
-PERSISTENT_DB = bool(DATABASE_URL)
+PERSISTENT_DB = DATABASE_URL.startswith(("postgres://", "postgresql://", "postgresql+psycopg://"))
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = "postgresql+psycopg://" + DATABASE_URL[len("postgres://"): ]
 elif DATABASE_URL.startswith("postgresql://"):
@@ -839,14 +839,21 @@ def chat():
 
 @app.route("/api/status")
 def status():
+    database_connected = initialize_database()
+    persistent_memory = bool(PERSISTENT_DB and database_connected)
+    memory_storage = (
+        "PostgreSQL (persistent and connected)" if persistent_memory
+        else "PostgreSQL configured but unavailable" if PERSISTENT_DB
+        else "SQLite /tmp fallback (not persistent)"
+    )
     return jsonify({
         "system": APP_NAME,
         "status": "online",
         "system_health": {
             "gemini_configured": gemini_client is not None,
             "owner_auth_configured": AUTH_READY,
-            "database_connected": initialize_database(),
-            "persistent_memory": PERSISTENT_DB
+            "database_connected": database_connected,
+            "persistent_memory": persistent_memory
         },
         "cloud_ai_connected": gemini_client is not None,
         "departments": list(AGENTS.keys()),
@@ -858,20 +865,27 @@ def status():
             }
         },
         "ai_provider": "Google Gemini",
-        "database_connected": initialize_database(),
-        "memory_persistent": PERSISTENT_DB,
-        "memory_count": count_memory(),
-        "memory": "Neon Postgres (persistent)" if PERSISTENT_DB else "SQLite /tmp fallback (not persistent)"
+        "database_connected": database_connected,
+        "memory_persistent": persistent_memory,
+        "memory_storage_status": memory_storage,
+        "memory_count": count_memory() if database_connected else None,
+        "memory": memory_storage
     })
 
 
 @app.route("/api/memory")
 def memory_status():
-
+    database_connected = initialize_database()
+    persistent_memory = bool(PERSISTENT_DB and database_connected)
     return jsonify({
-        "count": count_memory(),
-        "persistent": PERSISTENT_DB,
-        "database_connected": initialize_database(),
+        "count": count_memory() if database_connected else None,
+        "persistent": persistent_memory,
+        "database_connected": database_connected,
+        "storage_status": (
+            "PostgreSQL (persistent and connected)" if persistent_memory
+            else "PostgreSQL configured but unavailable" if PERSISTENT_DB
+            else "SQLite /tmp fallback (not persistent)"
+        ),
         "memory": "Contents are not exposed publicly; DREKXUS uses them in chat."
     })
 
