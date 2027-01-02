@@ -25,6 +25,7 @@ DB_READY = False
 app = Flask(__name__)
 app.secret_key = os.getenv("APP_SECRET")
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SECURE=True, SESSION_COOKIE_SAMESITE="Lax", PERMANENT_SESSION_LIFETIME=43200)
+app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024  # Bound incoming JSON and image uploads to 8 MB.
 PASSWORD_HASH = os.getenv("DREKXUS_PASSWORD_HASH", "")
 AUTH_READY = bool(app.secret_key and len(app.secret_key) >= 32 and PASSWORD_HASH)
 
@@ -434,7 +435,9 @@ def new_csrf_token():
 def enforce_owner_authentication():
     if not AUTH_READY:
         return jsonify({"error": "Security is not configured. Set APP_SECRET and DREKXUS_PASSWORD_HASH in Vercel, then redeploy."}), 503
-    if request.endpoint in {"login", "logout"}:
+    # Login is the only public endpoint. Logout remains authenticated and
+    # must pass the normal CSRF check like every other state-changing route.
+    if request.endpoint == "login":
         return None
     if not session.get("authenticated"):
         if request.path.startswith("/api/"):
