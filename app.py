@@ -1,10 +1,18 @@
 import os
+import json
 import secrets
+from concurrent.futures import ThreadPoolExecutor
 from werkzeug.security import check_password_hash
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, text, select
 from datetime import datetime
 from flask import Flask, request, jsonify, render_template_string, redirect, url_for, session
 from openai import OpenAI
+
+import nexus_error_memory
+import nexus_network
+import nexus_connectors
+import nexus_worker
+import uuid
 
 # =====================================================
 # DREKXUS AI — CENTRAL INTELLIGENCE
@@ -31,14 +39,53 @@ AUTH_READY = bool(app.secret_key and len(app.secret_key) >= 32 and PASSWORD_HASH
 # Provider keys stay server-side in Vercel Environment Variables.
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-gemini_client = (
-    OpenAI(
-        api_key=GEMINI_API_KEY,
-        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-    )
-    if GEMINI_API_KEY
-    else None
+GEMINI_BASE_URL = os.getenv(
+    "GEMINI_BASE_URL",
+    "https://generativelanguage.googleapis.com/v1beta/openai/",
 )
+gemini_client = (
+    OpenAI(api_key=GEMINI_API_KEY, base_url=GEMINI_BASE_URL)
+    if GEMINI_API_KEY else None
+)
+
+# Each department has an independent runtime configuration and client.
+# Give a department its own API key/base URL/model to make its model runtime
+# genuinely separate. The shared Gemini fallback preserves backwards
+# compatibility but is explicitly reported as shared, not independent.
+def build_agent_runtimes(agent_ids):
+    runtimes = {}
+    for agent_id in agent_ids:
+        prefix = "AGENT_" + agent_id.upper()
+        key = os.getenv(prefix + "_API_KEY")
+        base_url = os.getenv(prefix + "_BASE_URL")
+        model = os.getenv(prefix + "_MODEL")
+        if key:
+            provider = os.getenv(prefix + "_PROVIDER", "openai_compatible")
+            if not base_url:
+                base_url = (
+                    GEMINI_BASE_URL if provider.lower() == "gemini"
+                    else "https://api.openai.com/v1"
+                )
+            runtimes[agent_id] = {
+                "client": OpenAI(api_key=key, base_url=base_url),
+                "model": model or (GEMINI_MODEL if provider.lower() == "gemini" else "gpt-4.1-mini"),
+                "provider": provider,
+                "independent": True,
+            }
+        elif gemini_client:
+            runtimes[agent_id] = {
+                "client": gemini_client,
+                "model": GEMINI_MODEL,
+                "provider": "gemini_shared_fallback",
+                "independent": False,
+            }
+        else:
+            runtimes[agent_id] = {
+                "client": None, "model": None, "provider": "unconfigured",
+                "independent": False,
+            }
+    return runtimes
+
 
 
 # =====================================================
@@ -224,12 +271,25 @@ def save_memory(department, role, message):
         return False
 
 
-def get_memory(limit=20):
+def get_memory(limit=20, department=None):
+    """Read only this specialist's private memory unless explicitly unscoped."""
     if not initialize_database():
         return []
     try:
         with engine.connect() as db:
-            rows = db.execute(text("SELECT department, role, message, created_at FROM memories ORDER BY id DESC LIMIT :limit"), {"limit": limit}).mappings().fetchall()
+            if department is None:
+                query = text(
+                    "SELECT department, role, message, created_at FROM memories "
+                    "ORDER BY id DESC LIMIT :limit"
+                )
+                params = {"limit": limit}
+            else:
+                query = text(
+                    "SELECT department, role, message, created_at FROM memories "
+                    "WHERE department = :department ORDER BY id DESC LIMIT :limit"
+                )
+                params = {"limit": limit, "department": department}
+            rows = db.execute(query, params).mappings().fetchall()
         return [dict(row) for row in reversed(rows)]
     except Exception as error:
         print(f"Memory read failed: {error}")
@@ -256,7 +316,37 @@ def log_activity(department, event):
         print(f"Activity log failed: {error}")
 
 
+# Build the runtime registry before startup registration reads it.
+AGENT_RUNTIMES = build_agent_runtimes(AGENTS.keys())
+
 initialize_database()
+try:
+    nexus_error_memory.initialize(engine)
+    nexus_network.initialize(engine)
+    nexus_worker.initialize(engine)
+    for agent_id, agent_config in AGENTS.items():
+        nexus_network.register_agent(
+            engine,
+            agent_id=agent_id,
+            display_name=agent_config["name"],
+            provider=AGENT_RUNTIMES.get(agent_id, {}).get("provider", "unconfigured"),
+            capabilities=[agent_id, "collaboration", "private_memory", "shared_message_bus"],
+            permissions=["read_shared_reports", "write_own_reports"],
+            version="internal-1",
+        )
+    for external in nexus_connectors.configured_external_agents():
+        nexus_network.register_agent(
+            engine,
+            agent_id=external["agent_id"],
+            display_name=external["agent_id"],
+            provider="owner_configured_https",
+            endpoint=external["endpoint"],
+            capabilities=["external_agent", "collaboration"],
+            permissions=["receive_scoped_tasks", "return_reports"],
+            version="nexus-a2a/1",
+        )
+except Exception as error:
+    app.logger.exception("NEXUS network initialization failed: %s", error)
 
 # =====================================================
 # CENTRAL INTELLIGENCE — DEPARTMENT SELECTION
@@ -301,20 +391,17 @@ def run_agent(message, department="central", image_data=None, extra_context=None
     if department not in AGENTS:
         department = "central"
 
-    active_client = gemini_client
-    active_name = "Gemini"
-    preferred_models = [
-        GEMINI_MODEL,
-        "gemini-3.5-flash-lite",
-        "gemini-3.1-flash-lite",
-        "gemini-helium",
-        "gemini-flash-latest",
-    ]
+    runtime = AGENT_RUNTIMES.get(department, {})
+    active_client = runtime.get("client")
+    active_name = runtime.get("provider", "unconfigured")
+    configured_model = runtime.get("model")
+    preferred_models = [configured_model] if configured_model else []
 
     if not active_client:
         setup_message = (
-            "DREKXUS is running, but Gemini is not connected yet. "
-            "Add GEMINI_API_KEY server-side in Vercel Environment Variables, then redeploy."
+            f"DREKXUS department '{department}' has no model runtime configured. "
+            f"Add AGENT_{department.upper()}_API_KEY and its model settings, "
+            "or configure GEMINI_API_KEY as the shared fallback, then redeploy."
         )
         save_memory(department, "user", message)
         log_activity(department, message)
@@ -322,7 +409,7 @@ def run_agent(message, department="central", image_data=None, extra_context=None
 
     agent = AGENTS[department]
 
-    memories = get_memory()
+    memories = get_memory(department=department)
 
     memory_context = "\n".join([
         f"{item['department']} {item['role']}: {item['message']}"
@@ -330,7 +417,9 @@ def run_agent(message, department="central", image_data=None, extra_context=None
     ])
 
     instructions = f"""
-{AGENTS['central']['instructions']}
+You are an independent specialist runtime inside the DREKXUS network.
+Own your assigned domain, make your own assessment, and challenge assumptions.
+Do not defer automatically to Central or another department.
 
 SPECIALIST DEPARTMENT:
 {agent['name']}
@@ -374,12 +463,24 @@ IMPORTANT OPERATING RULES:
             if answer:
                 break
         except Exception as error:
-            print(f"{active_name} request failed for {model_name}: {error}")
+            try:
+                nexus_error_memory.record_error(
+                    engine,
+                    component=f"{active_name}.chat_completion",
+                    error_type=type(error).__name__,
+                    message=str(error),
+                    agent_id=department,
+                    environment=os.getenv("APP_ENV", "production"),
+                    context={"model": model_name},
+                )
+            except Exception:
+                app.logger.exception("NEXUS could not persist provider error")
+            app.logger.warning("%s request failed for %s (%s)", active_name, model_name, type(error).__name__)
     if not answer:
         save_memory(department, "user", message)
         log_activity(department, message)
-        return ("Gemini request failed. Check GEMINI_API_KEY and GEMINI_MODEL "
-                "in Vercel and the API quota, then try again.")
+        return (f"{active_name} request failed for department '{department}'. "
+                "Check that department's server-side API key, model, endpoint and provider quota.")
 
     save_memory(department, "user", message)
     save_memory(department, "assistant", answer)
@@ -389,17 +490,134 @@ IMPORTANT OPERATING RULES:
 
 
 # =====================================================
+# NEXUS INTERNAL AGENT COLLABORATION NETWORK
+# =====================================================
+
+def run_collaboration_network(message, image_data=None):
+    """Run all specialists in bounded parallel waves with shared peer review."""
+    if not AGENT_RUNTIMES.get("central", {}).get("client"):
+        return run_agent(message, "central", image_data=image_data), [], 0
+
+    conversation_id = str(uuid.uuid4())
+    specialist_ids = (
+        [agent_id for agent_id in AGENTS if agent_id != "central"]
+        + [item["agent_id"] for item in nexus_connectors.configured_external_agents()]
+    )
+    reports = []
+    message_count = 0
+
+    for batch_start in range(0, len(specialist_ids), 3):
+        batch = specialist_ids[batch_start:batch_start + 3]
+        shared_reports = "\\n\\n".join(
+            f"PEER REPORT — {AGENTS.get(item['agent'], {}).get('name', item['agent'])}:\\n{item['report']}"
+            for item in reports
+        )
+        peer_context = (
+            "NEXUS PEER REVIEW. You are one specialist in a shared multi-agent review. "
+            "Read reports from earlier waves, correct errors, add your expertise, identify "
+            "contradictions and state what remains unknown. Do not merely repeat prior work. "
+            "Specialists in your current wave are working independently; do not claim to "
+            "have read their reports yet.\\n\\n"
+            + (shared_reports or "You are in the first wave; establish an independent baseline.")
+        )
+
+        def run_specialist(item):
+            index, agent_id = item
+            if agent_id in AGENTS:
+                report = run_agent(
+                    message,
+                    agent_id,
+                    image_data=image_data if index == 0 else None,
+                    extra_context=peer_context,
+                )
+                return agent_id, report
+            try:
+                report = nexus_connectors.invoke_external_agent(
+                    agent_id,
+                    task=message,
+                    shared_context=peer_context,
+                    conversation_id=conversation_id,
+                    idempotency_key=f"{conversation_id}:{agent_id}",
+                )
+            except Exception as connector_error:
+                report = f"External agent unavailable ({type(connector_error).__name__}); no response received."
+                try:
+                    nexus_error_memory.record_error(
+                        engine,
+                        component="external_agent.connector",
+                        error_type=type(connector_error).__name__,
+                        message=str(connector_error),
+                        agent_id=agent_id,
+                        environment=os.getenv("APP_ENV", "production"),
+                        context={"conversation_id": conversation_id},
+                    )
+                except Exception:
+                    app.logger.exception("Could not persist external agent connector error")
+            return agent_id, report
+
+        # Shared fallback credentials must not receive parallel bursts;
+        # independently configured runtimes can work concurrently.
+        runtime_groups = set()
+        for agent_id in batch:
+            runtime = AGENT_RUNTIMES.get(agent_id)
+            if runtime:
+                group_id = (
+                    f"{runtime.get('provider')}:{runtime.get('model')}:"
+                    f"{agent_id if runtime.get('independent') else 'shared'}"
+                )
+            else:
+                group_id = f"external:{agent_id}"
+            runtime_groups.add(group_id)
+        parallelism = max(1, min(3, len(batch), len(runtime_groups)))
+        with ThreadPoolExecutor(max_workers=parallelism) as executor:
+            batch_reports = list(executor.map(run_specialist, enumerate(batch, start=batch_start)))
+
+        for offset, (agent_id, report) in enumerate(batch_reports):
+            reports.append({"agent": agent_id, "report": report})
+            if agent_id in AGENTS:
+                save_memory(agent_id, "shared_network_report", report)
+            global_index = batch_start + offset
+            recipient_id = specialist_ids[global_index + 1] if global_index + 1 < len(specialist_ids) else "central"
+            try:
+                nexus_network.publish_message(
+                    engine,
+                    sender_id=agent_id,
+                    recipient_id=recipient_id,
+                    message_type="peer_report",
+                    payload={"conversation_id": conversation_id, "report": report[:12000]},
+                    conversation_id=conversation_id,
+                )
+                message_count += 1
+            except Exception:
+                app.logger.exception("NEXUS could not persist peer message from %s", agent_id)
+
+    coordination_notes = (
+        "You are Central Intelligence. All internal specialists and configured external "
+        "agents have contributed in bounded parallel waves. Later waves could read reports "
+        "from earlier waves. Synthesize their findings, reconcile disagreements, distinguish "
+        "verified facts from proposals, and identify unresolved questions.\\n\\n"
+        + "\\n\\n".join(
+            f"--- {AGENTS.get(item['agent'], {}).get('name', item['agent'])} ---\\n{item['report']}"
+            for item in reports
+        )
+    )
+    answer = run_agent(message, "central", extra_context=coordination_notes)
+    save_memory("central", "shared_network_synthesis", answer)
+    return answer, [item["agent"] for item in reports], message_count
+
+
+# =====================================================
 # GUARDIAN — BASIC ACTION CONTROL
 # =====================================================
 
 def requires_approval(message):
     sensitive_actions = [
-        "delete all files",
-        "transfer money",
-        "send payment",
-        "publish automatically",
-        "access someone else's account",
-        "erase database"
+        "delete all files", "delete database", "erase database",
+        "transfer money", "send payment", "make a purchase",
+        "publish automatically", "publish to production", "deploy to production",
+        "change production", "access someone else's account",
+        "grant access", "change permissions", "revoke access",
+        "send email", "send message externally", "post publicly",
     ]
 
     text = message.lower()
@@ -432,6 +650,9 @@ def new_csrf_token():
 
 @app.before_request
 def enforce_owner_authentication():
+    # External agents authenticate with their own per-agent bearer token.
+    if request.endpoint in {"external_agent_inbox", "external_agent_message_status"}:
+        return None
     if not AUTH_READY:
         return jsonify({"error": "Security is not configured. Set APP_SECRET and DREKXUS_PASSWORD_HASH in Vercel, then redeploy."}), 503
     if request.endpoint in {"login", "logout"}:
@@ -636,6 +857,14 @@ button:disabled {
     <div id="answer">DREKXUS is ready for your instructions.</div>
 </div>
 
+<div class="chat">
+    <h3>Background Mission Queue</h3>
+    <p class="small">Queue research, planning or drafting missions. DREKXUS can process them while you are away when the separate worker is running.</p>
+    <textarea id="backgroundMission" placeholder="Describe a mission for DREKXUS to work on in the background..."></textarea>
+    <button id="queueMissionButton" type="button" onclick="queueBackgroundMission()">QUEUE BACKGROUND MISSION</button>
+    <div id="backgroundMissionStatus" class="small">No background mission submitted.</div>
+</div>
+
 <script>
 const csrfToken = {{ csrf_token|tojson }};
 let selectedImage = null;
@@ -646,7 +875,8 @@ fetch("/api/status")
     const status = document.getElementById("systemStatus");
     if (!status) return;
     const parts = [
-      data.providers && data.providers.gemini && data.providers.gemini.connected ? "Gemini connected" : "Gemini needs setup",
+      data.agent_network ? (data.agent_network.internal_agents + " specialist departments") : "agent network",
+      data.system_health ? (data.system_health.independent_agent_runtimes + " independent model runtimes") : "runtime status unavailable",
       data.database_connected ? (data.memory_persistent ? "persistent memory connected" : "temporary memory only") : "database unavailable"
     ];
     status.textContent = "● " + parts.join(" · ");
@@ -735,8 +965,53 @@ async function sendMessage() {
     button.disabled = false;
     button.textContent = "SEND COMMAND";
 }
-</script>
 
+async function queueBackgroundMission() {
+    const field = document.getElementById("backgroundMission");
+    const button = document.getElementById("queueMissionButton");
+    const status = document.getElementById("backgroundMissionStatus");
+    const description = field.value.trim();
+    if (!description) { status.textContent = "Describe the mission first."; return; }
+    button.disabled = true;
+    button.textContent = "QUEUEING...";
+    status.textContent = "Saving mission to the persistent task queue...";
+    try {
+        const response = await fetch("/api/tasks", {
+            method: "POST",
+            headers: {"Content-Type": "application/json", "X-CSRF-Token": csrfToken},
+            body: JSON.stringify({
+                title: description.slice(0, 100),
+                description,
+                required_capabilities: ["general"]
+            })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Could not queue mission.");
+        status.textContent = data.message + " ID: " + data.task_id;
+        field.value = "";
+        if (data.status === "queued") {
+            let checks = 0;
+            while (checks < 12) {
+                await new Promise(resolve => setTimeout(resolve, 5000));
+                const check = await fetch("/api/tasks/" + encodeURIComponent(data.task_id));
+                const task = await check.json();
+                if (!check.ok) break;
+                status.textContent = "Mission status: " + task.status + " · ID: " + data.task_id;
+                if (["completed", "failed", "awaiting_approval"].includes(task.status)) {
+                    if (task.result && task.result.response) {
+                        status.textContent += " · Result: " + task.result.response;                    }                    break;
+                }
+                checks += 1;
+            }
+        }
+    } catch (error) {
+        status.textContent = "Queue error: " + error.message;
+    } finally {
+        button.disabled = false;
+        button.textContent = "QUEUE BACKGROUND MISSION";
+    }
+}
+</script>
 </body>
 </html>
 """
@@ -786,38 +1061,12 @@ def chat():
         })
 
     try:
-        # Central Intelligence coordinates up to three relevant specialists,
-        # then synthesizes their reports into one integrated answer.
-        departments_used = []
+        network_messages = 0
         if department == "central":
-            matches = department_matches(message, limit=3)
-            if matches:
-                specialist_reports = []
-                for index, specialist in enumerate(matches):
-                    report = run_agent(
-                        message or "Please analyze the attached image.",
-                        specialist,
-                        image_data=image_data if index == 0 else None
-                    )
-                    departments_used.append(specialist)
-                    specialist_reports.append(
-                        f"\\n--- {AGENTS[specialist]['name']} report ---\\n{report}"
-                    )
-                coordination_notes = (
-                    "You are the Central Intelligence coordinator. Review the specialist "
-                    "reports below, resolve disagreements, identify gaps, and deliver one "
-                    "clear integrated answer. Do not claim that a specialist performed "
-                    "tests or external actions unless its report explicitly confirms it.\\n"
-                    + "\\n".join(specialist_reports)
-                )
-                answer = run_agent(
-                    message or "Please analyze the attached image.",
-                    "central",
-                    extra_context=coordination_notes
-                )
-            else:
-                answer = run_agent(message or "Please analyze the attached image.", "central", image_data=image_data)
-                departments_used = ["central"]
+            answer, departments_used, network_messages = run_collaboration_network(
+                message or "Please analyze the attached image.",
+                image_data=image_data,
+            )
         else:
             answer = run_agent(message or "Please analyze the attached image.", department, image_data=image_data)
             departments_used = [department]
@@ -827,7 +1076,10 @@ def chat():
             "department": department,
             "department_name": AGENTS[department]["name"],
             "departments_used": departments_used,
-            "provider": "gemini"
+            "collaboration_network": department == "central",
+            "peer_messages_persisted": network_messages,
+            "learning_shared": department == "central",
+            "provider": AGENT_RUNTIMES.get(department, {}).get("provider", "unconfigured")
         })
 
     except Exception:
@@ -839,17 +1091,51 @@ def chat():
 
 @app.route("/api/status")
 def status():
+    worker_status = {"status": "offline", "last_seen_at": None}
+    try:
+        with engine.connect() as db:
+            heartbeat = db.execute(text(
+                "SELECT status, last_seen_at FROM nexus_worker_heartbeats "
+                "ORDER BY last_seen_at DESC LIMIT 1"
+            )).first()
+        if heartbeat:
+            seen = heartbeat[1]
+            if isinstance(seen, str):
+                seen = datetime.fromisoformat(seen)
+            age_seconds = (datetime.utcnow() - seen.replace(tzinfo=None)).total_seconds()
+            worker_status = {
+                "status": "online" if age_seconds <= 90 else "stale",
+                "last_seen_at": seen.isoformat(),
+            }
+    except Exception:
+        # The worker has not initialized its heartbeat table or the DB is unavailable.
+        pass
     return jsonify({
         "system": APP_NAME,
         "status": "online",
         "system_health": {
             "gemini_configured": gemini_client is not None,
+            "independent_agent_runtimes": sum(1 for item in AGENT_RUNTIMES.values() if item.get("independent")),
+            "shared_fallback_runtimes": sum(1 for item in AGENT_RUNTIMES.values() if item.get("provider") == "gemini_shared_fallback"),
             "owner_auth_configured": AUTH_READY,
             "database_connected": initialize_database(),
             "persistent_memory": PERSISTENT_DB
         },
         "cloud_ai_connected": gemini_client is not None,
         "departments": list(AGENTS.keys()),
+        "worker": worker_status,
+        "agent_network": {
+            "internal_agents": len(AGENTS),
+            "agent_runtimes": {key: {"provider": value.get("provider"), "model": value.get("model"), "independent": value.get("independent", False)} for key, value in AGENT_RUNTIMES.items()},
+            "internal_collaboration": "bounded_parallel_peer_review",
+            "external_agents_configured": [item["agent_id"] for item in nexus_connectors.configured_external_agents()],
+            "external_protocol": "nexus-a2a/1",
+            "bidirectional_peer_messaging": True,
+            "external_peer_authentication": "per-agent bearer token",
+            "internal_message_delivery": "persistent worker queue",
+            "message_receipts": "owner and originating peer",
+            "persistent_message_bus": True
+        },
         "providers": {
             "gemini": {
                 "connected": gemini_client is not None,
@@ -865,22 +1151,183 @@ def status():
     })
 
 
+
+
+@app.route("/api/tasks", methods=["POST"])
+def create_background_task():
+    """Queue an owner-requested background task for the separate worker."""
+    data = request.get_json(silent=True) or {}
+    description = str(data.get("description", "")).strip()
+    title = str(data.get("title", "")).strip() or description[:100]
+    if not description:
+        return jsonify({"error": "A task description is required."}), 400
+    if len(description) > 12000 or len(title) > 240:
+        return jsonify({"error": "Task title or description is too long."}), 413
+
+    capabilities = data.get("required_capabilities", ["general"])
+    if not isinstance(capabilities, list) or len(capabilities) > 8:
+        return jsonify({"error": "Capabilities must be a list of at most eight items."}), 400
+    safe_capabilities = []
+    for item in capabilities:
+        if not isinstance(item, str) or not item.strip() or len(item) > 80:
+            return jsonify({"error": "Each capability must be a short text value."}), 400
+        safe_capabilities.append(item.strip().lower())
+
+    approval_required = requires_approval(description)
+    task_id = nexus_network.enqueue_task(
+        engine,
+        title=title,
+        description=description,
+        required_capabilities=safe_capabilities,
+        created_by="owner_session",
+        requires_approval=approval_required,
+    )
+    return jsonify({
+        "task_id": task_id,
+        "status": "awaiting_approval" if approval_required else "queued",
+        "requires_approval": approval_required,
+        "message": (
+            "This task is queued for the background worker."
+            if not approval_required
+            else "This task is held for owner approval and will not execute yet."
+        ),
+    }), 202
+
+
+@app.route("/api/tasks/<task_id>", methods=["GET"])
+def background_task_status(task_id):
+    with engine.connect() as db:
+        task = db.execute(
+            select(nexus_network.tasks).where(nexus_network.tasks.c.task_id == task_id)
+        ).mappings().first()
+    if task is None:
+        return jsonify({"error": "Task not found."}), 404
+    return jsonify({
+        "task_id": task["task_id"],
+        "title": task["title"],
+        "status": task["status"],
+        "requires_approval": task["requires_approval"],
+        "result": task["result"],
+        "created_at": task["created_at"].isoformat() if task["created_at"] else None,
+        "updated_at": task["updated_at"].isoformat() if task["updated_at"] else None,
+    })
+
+
+@app.route("/api/agents/<agent_id>/inbox", methods=["POST"])
+def external_agent_inbox(agent_id):
+    """Authenticated inbound bridge for configured external agents."""
+    configured_ids = {
+        item["agent_id"] for item in nexus_connectors.configured_external_agents()
+    }
+    if agent_id not in configured_ids:
+        return jsonify({"error": "External agent is not configured."}), 404
+    authorization = request.headers.get("Authorization", "")
+    supplied_token = authorization[7:].strip() if authorization.startswith("Bearer ") else ""
+    if not nexus_connectors.verify_external_agent_token(agent_id, supplied_token):
+        return jsonify({"error": "Invalid agent credentials."}), 401
+    if request.content_length and request.content_length > 40000:
+        return jsonify({"error": "Message payload is too large."}), 413
+    raw_body = request.stream.read(40001)
+    if len(raw_body) > 40000:
+        return jsonify({"error": "Message payload is too large."}), 413
+    try:
+        data = json.loads(raw_body or b"{}")
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return jsonify({"error": "Message body must be valid JSON."}), 400
+    if not isinstance(data, dict) or data.get("protocol") != "nexus-a2a/1":
+        return jsonify({"error": "Expected a nexus-a2a/1 JSON message."}), 400
+    recipient = str(data.get("recipient", "")).strip()
+    if recipient not in AGENTS:
+        return jsonify({"error": "Recipient must be a registered internal department."}), 400
+    if not AGENT_RUNTIMES.get(recipient, {}).get("client"):
+        return jsonify({"error": "Recipient department has no model runtime available."}), 503
+    message_type = str(data.get("message_type", "peer_task")).strip()
+    if message_type not in {"peer_task", "peer_report", "peer_response"}:
+        return jsonify({"error": "Unsupported peer message type."}), 400
+    payload = data.get("payload")
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Message payload must be a JSON object."}), 400
+    conversation_id = str(data.get("conversation_id") or uuid.uuid4()).strip()
+    if not conversation_id or len(conversation_id) > 120:
+        return jsonify({"error": "Invalid conversation identifier."}), 400
+    idempotency_key = str(data.get("idempotency_key", "")).strip()
+    if not idempotency_key or len(idempotency_key) > 200:
+        return jsonify({"error": "A unique idempotency_key (1-200 characters) is required."}), 400
+    try:
+        message_id, created = nexus_network.publish_idempotent_message(
+            engine,
+            sender_id=agent_id,
+            recipient_id=recipient,
+            message_type=message_type,
+            payload=payload,
+            conversation_id=conversation_id,
+            idempotency_key=idempotency_key,
+        )
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+    return jsonify({
+        "accepted": True,
+        "created": created,
+        "message_id": message_id,
+        "status": "queued",
+    }), 202
+
+
+@app.route("/api/agents/<agent_id>/messages/<message_id>")
+def external_agent_message_status(agent_id, message_id):
+    """Let an external sender retrieve the result of its own inbound message."""
+    authorization = request.headers.get("Authorization", "")
+    supplied_token = authorization[7:].strip() if authorization.startswith("Bearer ") else ""
+    if not nexus_connectors.verify_external_agent_token(agent_id, supplied_token):
+        return jsonify({"error": "Invalid agent credentials."}), 401
+    with engine.connect() as db:
+        message = db.execute(
+            select(nexus_network.messages).where(
+                nexus_network.messages.c.message_id == message_id,
+                nexus_network.messages.c.sender_id == agent_id,
+            )
+        ).mappings().first()
+    if message is None:
+        return jsonify({"error": "Message not found."}), 404
+    payload = message["payload"] or {}
+    return jsonify({
+        "message_id": message["message_id"],
+        "status": message["status"],
+        "response": payload.get("agent_response"),
+        "response_received_at": payload.get("response_received_at"),
+    })
+
+
+@app.route("/api/messages/<message_id>")
+def message_status(message_id):
+    """Owner-authenticated delivery receipt and peer response lookup."""
+    with engine.connect() as db:
+        message = db.execute(
+            select(nexus_network.messages).where(
+                nexus_network.messages.c.message_id == message_id
+            )
+        ).mappings().first()
+    if message is None:
+        return jsonify({"error": "Message not found."}), 404
+    payload = message["payload"] or {}
+    return jsonify({
+        "message_id": message["message_id"],
+        "conversation_id": message["conversation_id"],
+        "sender_id": message["sender_id"],
+        "recipient_id": message["recipient_id"],
+        "message_type": message["message_type"],
+        "status": message["status"],
+        "response": payload.get("agent_response") or payload.get("external_response"),
+        "response_received_at": payload.get("response_received_at"),
+        "created_at": message["created_at"].isoformat() if message["created_at"] else None,
+    })
+
+
 @app.route("/api/memory")
 def memory_status():
-
     return jsonify({
         "count": count_memory(),
         "persistent": PERSISTENT_DB,
         "database_connected": initialize_database(),
         "memory": "Contents are not exposed publicly; DREKXUS uses them in chat."
     })
-
-
-if __name__ == "__main__":
-    port = int(os.getenv("PORT", 5000))
-
-    app.run(
-        host="0.0.0.0",
-        port=port,
-        debug=False
-    )
