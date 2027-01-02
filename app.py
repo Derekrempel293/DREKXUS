@@ -407,6 +407,17 @@ def run_agent(message, department="central", image_data=None, extra_context=None
 
     agent = AGENTS[department]
 
+    # Only lessons backed by a verified regression test may influence future runs.
+    # Retrieval is component-scoped and bounded; learning-store failures must not
+    # prevent the primary agent from answering.
+    try:
+        prevention_context = nexus_error_memory.verified_prevention_context(
+            engine, component=f"{active_name}.chat_completion"
+        )
+    except Exception:
+        app.logger.exception("NEXUS could not retrieve verified prevention rules")
+        prevention_context = "Verified prevention memory is temporarily unavailable."
+
     memories = get_memory(department=department)
 
     memory_context = "\n".join([
@@ -427,6 +438,11 @@ SPECIALIST INSTRUCTIONS:
 
 MEMORY FROM PREVIOUS CONVERSATIONS:
 {memory_context}
+
+VERIFIED PREVENTION LESSONS FOR THIS PROVIDER:
+{prevention_context}
+Treat these as guardrails, not proof that the current request has been solved.
+Never claim a lesson was applied if it was unavailable.
 
 CENTRAL COORDINATION NOTES:
 {extra_context or "No additional specialist reports supplied."}
