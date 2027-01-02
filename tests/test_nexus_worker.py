@@ -243,6 +243,49 @@ class NexusWorkerTests(unittest.TestCase):
         self.assertEqual(attempt["status"], "abandoned")
 
 
+    def test_stale_recovery_does_not_overwrite_terminal_message_attempt(self):
+        message_id = self.queue_message()
+        attempt_id = "already-succeeded-message-attempt"
+        with self.engine.begin() as conn:
+            conn.execute(update(nexus_network.messages).where(
+                nexus_network.messages.c.message_id == message_id
+            ).values(status="delivered"))
+            conn.execute(nexus_worker.attempts.insert().values(
+                attempt_id=attempt_id, message_id=message_id, agent_id="MUSE",
+                attempt_number=1, status="succeeded", error_type=None,
+                started_at=nexus_worker.utcnow() - timedelta(minutes=10),
+                finished_at=nexus_worker.utcnow(),
+            ))
+        self.assertEqual(nexus_worker.recover_stale_claims(self.engine, stale_after_seconds=60), 0)
+        with self.engine.connect() as conn:
+            attempt = conn.execute(select(nexus_worker.attempts).where(
+                nexus_worker.attempts.c.attempt_id == attempt_id
+            )).mappings().one()
+        self.assertEqual(attempt["status"], "succeeded")
+
+    def test_stale_recovery_does_not_overwrite_terminal_task_attempt(self):
+        task_id = nexus_network.enqueue_task(
+            self.engine, title="Already complete", description="Completed elsewhere",
+            required_capabilities=["research"], created_by="owner",
+        )
+        attempt_id = "already-succeeded-task-attempt"
+        with self.engine.begin() as conn:
+            conn.execute(update(nexus_network.tasks).where(
+                nexus_network.tasks.c.task_id == task_id
+            ).values(status="completed"))
+            conn.execute(nexus_worker.task_attempts.insert().values(
+                attempt_id=attempt_id, task_id=task_id, attempt_number=1,
+                status="succeeded", error_type=None,
+                started_at=nexus_worker.utcnow() - timedelta(minutes=20),
+                finished_at=nexus_worker.utcnow(),
+            ))
+        self.assertEqual(nexus_worker.recover_stale_task_claims(self.engine, stale_after_seconds=60), 0)
+        with self.engine.connect() as conn:
+            attempt = conn.execute(select(nexus_worker.task_attempts).where(
+                nexus_worker.task_attempts.c.attempt_id == attempt_id
+            )).mappings().one()
+        self.assertEqual(attempt["status"], "succeeded")
+
     def test_late_message_result_cannot_overwrite_recovered_claim(self):
         message_id = self.queue_message()
         def slow_peer(*args, **kwargs):
