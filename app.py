@@ -11,6 +11,7 @@ from openai import OpenAI
 import nexus_error_memory
 import nexus_network
 import nexus_connectors
+import nexus_worker
 import uuid
 
 # =====================================================
@@ -322,6 +323,7 @@ initialize_database()
 try:
     nexus_error_memory.initialize(engine)
     nexus_network.initialize(engine)
+    nexus_worker.initialize(engine)
     for agent_id, agent_config in AGENTS.items():
         nexus_network.register_agent(
             engine,
