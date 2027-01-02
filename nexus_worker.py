@@ -679,13 +679,11 @@ def process_next_work(engine: Engine) -> dict[str, Any]:
     """Alternate fairly between internal tasks and external peer messages."""
     first_kind = _reserve_next_queue(engine)
     first = process_task_one(engine) if first_kind == "task" else process_one(engine)
-    selected_kind = first_kind
     if first.get("status") in {"idle", "busy"}:
         second_kind = "message" if first_kind == "task" else "task"
         second = process_one(engine) if second_kind == "message" else process_task_one(engine)
         if second.get("status") not in {"idle", "busy"}:
             first = second
-            selected_kind = second_kind
     return first
 
 
