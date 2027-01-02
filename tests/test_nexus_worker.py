@@ -125,6 +125,40 @@ class NexusWorkerTests(unittest.TestCase):
         self.assertEqual(task_run.call_count, 1)
         self.assertEqual(message_run.call_count, 1)
 
+    def test_queue_rotation_is_shared_across_distinct_worker_ids(self):
+        with patch.object(nexus_worker, "process_task_one", return_value={"status": "completed", "kind": "task"}) as task_run, \\
+             patch.object(nexus_worker, "process_one", return_value={"status": "delivered", "kind": "message"}) as message_run:
+            with patch.dict("os.environ", {"NEXUS_WORKER_ID": "worker-a"}):
+                first = nexus_worker.process_next_work(self.engine)
+            with patch.dict("os.environ", {"NEXUS_WORKER_ID": "worker-b"}):
+                second = nexus_worker.process_next_work(self.engine)
+        self.assertEqual(first["kind"], "task")
+        self.assertEqual(second["kind"], "message")
+        self.assertEqual(task_run.call_count, 1)
+        self.assertEqual(message_run.call_count, 1)
+
+    def test_concurrent_workers_reserve_alternating_queue_turns(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import os
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as directory:
+            engine = create_engine(
+                "sqlite:///" + os.path.join(directory, "rotation.db"),
+                connect_args={"timeout": 15},
+            )
+            nexus_worker.initialize(engine)
+            try:
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    turns = list(pool.map(
+                        lambda _: nexus_worker._reserve_next_queue(engine),
+                        range(12),
+                    ))
+                self.assertEqual(turns.count("task"), 6)
+                self.assertEqual(turns.count("message"), 6)
+            finally:
+                engine.dispose()
+
     def test_worker_fallback_rotates_from_idle_queue(self):
         with patch.object(nexus_worker, "process_task_one", return_value={"status": "idle"}) as task_run, \
              patch.object(nexus_worker, "process_one", return_value={"status": "delivered", "kind": "message"}) as message_run:
