@@ -16,7 +16,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
-from sqlalchemy import Column, DateTime, MetaData, String, Table, Text, JSON, select
+from sqlalchemy import Column, DateTime, MetaData, String, Table, Text, JSON, UniqueConstraint, select
+from sqlalchemy.exc import IntegrityError
 
 metadata = MetaData()
 shared_inbox = Table(
@@ -36,6 +37,7 @@ shared_inbox = Table(
     Column("reviewed_by", String(120)),
     Column("reviewed_at", DateTime(timezone=True)),
     Column("review_note", Text),
+    UniqueConstraint("source_system", "source_id", name="uq_nexus_shared_knowledge_source"),
 )
 
 def initialize(engine):
@@ -65,24 +67,25 @@ def receive_batch(engine, batch: dict) -> dict:
             content = str(item.get("content", "")).strip()[:12000]
             if not source_id or not title or not content:
                 continue
-            exists = conn.execute(select(shared_inbox.c.inbox_id).where(
-                shared_inbox.c.source_system == source,
-                shared_inbox.c.source_id == source_id,
-            )).first()
-            if exists:
+            values = {
+                "inbox_id": str(uuid.uuid4()), "source_system": source,
+                "source_id": source_id, "batch_id": str(batch.get("batch_id", ""))[:200],
+                "title": title, "content": content,
+                "tags": [str(x)[:80] for x in (item.get("tags") or [])[:30]],
+                "source_ref": str(item.get("source_ref", ""))[:500],
+                "source_verified": "true" if item.get("source_verified") is True else "false",
+                "verification_ref": str(item.get("verification_ref", ""))[:500],
+                "local_status": "pending_review", "received_at": datetime.now(timezone.utc),
+            }
+            # The database uniqueness constraint is the final concurrency guard;
+            # a savepoint lets a duplicate batch item be counted without aborting
+            # the surrounding transaction on PostgreSQL.
+            try:
+                with conn.begin_nested():
+                    conn.execute(shared_inbox.insert().values(**values))
+                accepted += 1
+            except IntegrityError:
                 duplicates += 1
-                continue
-            conn.execute(shared_inbox.insert().values(
-                inbox_id=str(uuid.uuid4()), source_system=source,
-                source_id=source_id, batch_id=str(batch.get("batch_id", ""))[:200],
-                title=title, content=content,
-                tags=[str(x)[:80] for x in (item.get("tags") or [])[:30]],
-                source_ref=str(item.get("source_ref", ""))[:500],
-                source_verified="true" if item.get("source_verified") is True else "false",
-                verification_ref=str(item.get("verification_ref", ""))[:500],
-                local_status="pending_review", received_at=datetime.now(timezone.utc),
-            ))
-            accepted += 1
     return {"status": "accepted_for_review", "accepted": accepted,
             "duplicates": duplicates, "activated": 0}
 
