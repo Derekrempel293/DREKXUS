@@ -315,6 +315,9 @@ def log_activity(department, event):
         print(f"Activity log failed: {error}")
 
 
+# Build the runtime registry before startup registration reads it.
+AGENT_RUNTIMES = build_agent_runtimes(AGENTS.keys())
+
 initialize_database()
 try:
     nexus_error_memory.initialize(engine)
@@ -375,9 +378,6 @@ def department_matches(message, limit=3):
 def select_department(message):
     matches = department_matches(message, limit=1)
     return matches[0] if matches else "central"
-
-
-AGENT_RUNTIMES = build_agent_runtimes(AGENTS.keys())
 
 
 # =====================================================
