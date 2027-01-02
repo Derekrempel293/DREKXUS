@@ -242,40 +242,55 @@ def list_agents(engine: Engine) -> list[dict[str, Any]]:
 
 
 def select_fair_agent(
-    engine: Engine, required_capabilities: list[str] | None = None
+    engine: Engine,
+    required_capabilities: list[str] | None = None,
+    *,
+    connection=None,
 ) -> dict[str, Any] | None:
-    """Select the least-assigned internal Gemini agent that best matches the task."""
+    """Select the least-assigned eligible agent; lock rows when inside a claim transaction."""
     required = {str(item).strip().lower() for item in (required_capabilities or []) if str(item).strip()}
-    internal = [
-        agent for agent in list_agents(engine)
-        if agent.get("provider") not in {"owner_configured_https", "unconfigured"}
-        and agent.get("status") in {"registered", "online", "active"}
-    ]
-    if not internal:
-        return None
-    if required and required != {"general"}:
-        scored = [
-            (len(required.intersection({str(x).lower() for x in (agent.get("capabilities") or [])})), agent)
-            for agent in internal
-        ]
-        best_score = max(score for score, _ in scored)
-        if best_score:
-            internal = [agent for score, agent in scored if score == best_score]
-    with engine.connect() as conn:
+
+    def select_with(conn):
+        statement = (
+            select(agents)
+            .where(
+                agents.c.provider.notin_([ "owner_configured_https", "unconfigured" ]),
+                agents.c.status.in_([ "registered", "online", "active" ]),
+            )
+            .order_by(agents.c.agent_id)
+        )
+        if connection is not None:
+            statement = statement.with_for_update()
+        internal = [dict(row) for row in conn.execute(statement).mappings().all()]
+        if not internal:
+            return None
+        if required and required != {"general"}:
+            scored = [
+                (len(required.intersection({str(x).lower() for x in (agent.get("capabilities") or [])})), agent)
+                for agent in internal
+            ]
+            best_score = max(score for score, _ in scored)
+            if best_score:
+                internal = [agent for score, agent in scored if score == best_score]
         rows = conn.execute(
             select(tasks.c.assigned_agent_id, func.count().label("total"))
             .where(tasks.c.assigned_agent_id.is_not(None))
             .group_by(tasks.c.assigned_agent_id)
         ).all()
-    load = {row.assigned_agent_id: row.total for row in rows}
-    return min(
-        internal,
-        key=lambda agent: (
-            load.get(agent["agent_id"], 0),
-            agent.get("created_at") or utcnow(),
-            agent["agent_id"],
-        ),
-    )
+        load = {row.assigned_agent_id: row.total for row in rows}
+        return min(
+            internal,
+            key=lambda agent: (
+                load.get(agent["agent_id"], 0),
+                agent.get("created_at") or utcnow(),
+                agent["agent_id"],
+            ),
+        )
+
+    if connection is not None:
+        return select_with(connection)
+    with engine.connect() as conn:
+        return select_with(conn)
 
 
 def queued_tasks(engine: Engine, limit: int = 50) -> list[dict[str, Any]]:
