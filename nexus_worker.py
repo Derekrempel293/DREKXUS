@@ -124,7 +124,7 @@ def recover_stale_claims(
             next_status = (
                 "queued" if attempt["attempt_number"] < max_attempts else "failed"
             )
-            conn.execute(
+            claim_update = conn.execute(
                 update(nexus_network.messages)
                 .where(
                     nexus_network.messages.c.message_id == attempt["message_id"],
@@ -132,15 +132,24 @@ def recover_stale_claims(
                 )
                 .values(status=next_status)
             )
+            # Close the stale attempt even if the message has already moved on,
+            # but only report recovery when this attempt actually released a claim.
+            # A worker may have completed this attempt after the stale scan
+            # selected it. Never overwrite a terminal attempt state.
             conn.execute(
                 update(attempts)
-                .where(attempts.c.attempt_id == attempt["attempt_id"])
+                .where(
+                    attempts.c.attempt_id == attempt["attempt_id"],
+                    attempts.c.status == "processing",
+                )
                 .values(
                     status="abandoned",
                     error_type="WorkerInterrupted",
                     finished_at=utcnow(),
                 )
             )
+            if claim_update.rowcount != 1:
+                continue
             conn.execute(nexus_network.audit_events.insert().values(
                 event_id=str(uuid.uuid4()),
                 actor_id="nexus_worker",
@@ -295,12 +304,17 @@ def process_one(
         updated_payload["delivered_to"] = recipient
         updated_payload["response_received_at"] = utcnow().isoformat()
         with engine.begin() as conn:
-            conn.execute(update(nexus_network.messages)
-                .where(nexus_network.messages.c.message_id == message_id)
-                .values(status="delivered", payload=updated_payload))
-            conn.execute(update(attempts)
-                .where(attempts.c.attempt_id == attempt_id)
+            owned = conn.execute(update(attempts)
+                .where(attempts.c.attempt_id == attempt_id, attempts.c.status == "processing")
                 .values(status="succeeded", finished_at=utcnow()))
+            if owned.rowcount != 1:
+                return {"status": "lease_lost", "message_id": message_id, "attempt": attempt_number}
+            delivered = conn.execute(update(nexus_network.messages)
+                .where(nexus_network.messages.c.message_id == message_id,
+                       nexus_network.messages.c.status == "processing")
+                .values(status="delivered", payload=updated_payload))
+            if delivered.rowcount != 1:
+                return {"status": "lease_lost", "message_id": message_id, "attempt": attempt_number}
             conn.execute(nexus_network.audit_events.insert().values(
                 event_id=str(uuid.uuid4()),
                 actor_id="nexus_worker",
@@ -318,16 +332,15 @@ def process_one(
     except Exception as error:
         retry = attempt_number < max_attempts
         with engine.begin() as conn:
+            owned = conn.execute(update(attempts)
+                .where(attempts.c.attempt_id == attempt_id, attempts.c.status == "processing")
+                .values(status="failed", error_type=type(error).__name__, finished_at=utcnow()))
+            if owned.rowcount != 1:
+                return {"status": "lease_lost", "message_id": message_id, "attempt": attempt_number}
             conn.execute(update(nexus_network.messages)
-                .where(nexus_network.messages.c.message_id == message_id)
+                .where(nexus_network.messages.c.message_id == message_id,
+                       nexus_network.messages.c.status == "processing")
                 .values(status="queued" if retry else "failed"))
-            conn.execute(update(attempts)
-                .where(attempts.c.attempt_id == attempt_id)
-                .values(
-                    status="failed",
-                    error_type=type(error).__name__,
-                    finished_at=utcnow(),
-                ))
             conn.execute(nexus_network.audit_events.insert().values(
                 event_id=str(uuid.uuid4()),
                 actor_id="nexus_worker",
@@ -374,7 +387,7 @@ def recover_stale_task_claims(
             if _as_utc(attempt["started_at"]) >= cutoff:
                 continue
             next_status = "queued" if attempt["attempt_number"] < max_attempts else "failed"
-            conn.execute(
+            claim_update = conn.execute(
                 update(nexus_network.tasks)
                 .where(
                     nexus_network.tasks.c.task_id == attempt["task_id"],
@@ -383,11 +396,20 @@ def recover_stale_task_claims(
                 )
                 .values(status=next_status, updated_at=utcnow())
             )
+            # Preserve a terminal result if the worker finished after the
+            # stale scan selected this attempt.
             conn.execute(
                 update(task_attempts)
-                .where(task_attempts.c.attempt_id == attempt["attempt_id"])
+                .where(
+                    task_attempts.c.attempt_id == attempt["attempt_id"],
+                    task_attempts.c.status == "processing",
+                )
                 .values(status="abandoned", error_type="WorkerInterrupted", finished_at=utcnow())
             )
+            # Do not count or audit a recovery unless this attempt still owned
+            # the processing claim; the task may already have been completed.
+            if claim_update.rowcount != 1:
+                continue
             conn.execute(nexus_network.audit_events.insert().values(
                 event_id=str(uuid.uuid4()), actor_id="nexus_worker",
                 event_type="task.claim_recovered", resource_id=attempt["task_id"],
@@ -562,16 +584,23 @@ def process_task_one(
     try:
         result, model = _run_task_with_gemini(candidate)
         with engine.begin() as conn:
-            conn.execute(update(nexus_network.tasks).where(
-                nexus_network.tasks.c.task_id == task_id
+            owned = conn.execute(update(task_attempts).where(
+                task_attempts.c.attempt_id == attempt_id,
+                task_attempts.c.status == "processing",
+            ).values(status="succeeded", finished_at=utcnow()))
+            if owned.rowcount != 1:
+                return {"status": "lease_lost", "task_id": task_id, "attempt": attempt_number}
+            completed = conn.execute(update(nexus_network.tasks).where(
+                nexus_network.tasks.c.task_id == task_id,
+                nexus_network.tasks.c.status == "processing",
+                nexus_network.tasks.c.requires_approval.is_(False),
             ).values(
                 status="completed",
                 result={"response": result, "model": model},
                 updated_at=utcnow(),
             ))
-            conn.execute(update(task_attempts).where(
-                task_attempts.c.attempt_id == attempt_id
-            ).values(status="succeeded", finished_at=utcnow()))
+            if completed.rowcount != 1:
+                return {"status": "lease_lost", "task_id": task_id, "attempt": attempt_number}
             conn.execute(nexus_network.audit_events.insert().values(
                 event_id=str(uuid.uuid4()), actor_id="nexus_worker",
                 event_type="task.completed", resource_id=task_id,
@@ -586,12 +615,17 @@ def process_task_one(
     except Exception as error:
         retry = attempt_number < max_attempts
         with engine.begin() as conn:
-            conn.execute(update(nexus_network.tasks).where(
-                nexus_network.tasks.c.task_id == task_id
-            ).values(status="queued" if retry else "failed", updated_at=utcnow()))
-            conn.execute(update(task_attempts).where(
-                task_attempts.c.attempt_id == attempt_id
+            owned = conn.execute(update(task_attempts).where(
+                task_attempts.c.attempt_id == attempt_id,
+                task_attempts.c.status == "processing",
             ).values(status="failed", error_type=type(error).__name__, finished_at=utcnow()))
+            if owned.rowcount != 1:
+                return {"status": "lease_lost", "task_id": task_id, "attempt": attempt_number}
+            conn.execute(update(nexus_network.tasks).where(
+                nexus_network.tasks.c.task_id == task_id,
+                nexus_network.tasks.c.status == "processing",
+                nexus_network.tasks.c.requires_approval.is_(False),
+            ).values(status="queued" if retry else "failed", updated_at=utcnow()))
             conn.execute(nexus_network.audit_events.insert().values(
                 event_id=str(uuid.uuid4()), actor_id="nexus_worker",
                 event_type="task.execution_failed", resource_id=task_id,
