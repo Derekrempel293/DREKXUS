@@ -124,7 +124,7 @@ def recover_stale_claims(
             next_status = (
                 "queued" if attempt["attempt_number"] < max_attempts else "failed"
             )
-            conn.execute(
+            claim_update = conn.execute(
                 update(nexus_network.messages)
                 .where(
                     nexus_network.messages.c.message_id == attempt["message_id"],
@@ -132,6 +132,8 @@ def recover_stale_claims(
                 )
                 .values(status=next_status)
             )
+            # Close the stale attempt even if the message has already moved on,
+            # but only report recovery when this attempt actually released a claim.
             conn.execute(
                 update(attempts)
                 .where(attempts.c.attempt_id == attempt["attempt_id"])
@@ -141,6 +143,8 @@ def recover_stale_claims(
                     finished_at=utcnow(),
                 )
             )
+            if claim_update.rowcount != 1:
+                continue
             conn.execute(nexus_network.audit_events.insert().values(
                 event_id=str(uuid.uuid4()),
                 actor_id="nexus_worker",
@@ -374,7 +378,7 @@ def recover_stale_task_claims(
             if _as_utc(attempt["started_at"]) >= cutoff:
                 continue
             next_status = "queued" if attempt["attempt_number"] < max_attempts else "failed"
-            conn.execute(
+            claim_update = conn.execute(
                 update(nexus_network.tasks)
                 .where(
                     nexus_network.tasks.c.task_id == attempt["task_id"],
@@ -388,6 +392,10 @@ def recover_stale_task_claims(
                 .where(task_attempts.c.attempt_id == attempt["attempt_id"])
                 .values(status="abandoned", error_type="WorkerInterrupted", finished_at=utcnow())
             )
+            # Do not count or audit a recovery unless this attempt still owned
+            # the processing claim; the task may already have been completed.
+            if claim_update.rowcount != 1:
+                continue
             conn.execute(nexus_network.audit_events.insert().values(
                 event_id=str(uuid.uuid4()), actor_id="nexus_worker",
                 event_type="task.claim_recovered", resource_id=attempt["task_id"],
