@@ -18,7 +18,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import Column, DateTime, Integer, MetaData, String, Table, func, select, update
+from sqlalchemy import Column, DateTime, Integer, MetaData, String, Table, case, func, select, update
 from sqlalchemy.engine import Engine
 
 import nexus_connectors
@@ -644,14 +644,40 @@ def process_task_one(
 
 
 
+def _reserve_next_queue(engine: Engine) -> str:
+    """Atomically reserve the next queue turn shared by every worker process."""
+    rotation_id = "__global__"
+    with engine.begin() as conn:
+        if conn.dialect.name == "postgresql":
+            from sqlalchemy.dialects.postgresql import insert as dialect_insert
+        elif conn.dialect.name == "sqlite":
+            from sqlalchemy.dialects.sqlite import insert as dialect_insert
+        else:
+            raise RuntimeError(
+                f"Atomic NEXUS queue rotation is unsupported for {conn.dialect.name}"
+            )
+        conn.execute(
+            dialect_insert(rotation_state)
+            .values(worker_id=rotation_id, next_queue="task")
+            .on_conflict_do_nothing(index_elements=[rotation_state.c.worker_id])
+        )
+        next_value = conn.execute(
+            update(rotation_state)
+            .where(rotation_state.c.worker_id == rotation_id)
+            .values(next_queue=case(
+                (rotation_state.c.next_queue == "task", "message"),
+                else_="task",
+            ))
+            .returning(rotation_state.c.next_queue)
+        ).scalar_one()
+    # The row stores the queue for the following turn; the previous value is
+    # the queue reserved by this caller.
+    return "task" if next_value == "message" else "message"
+
+
 def process_next_work(engine: Engine) -> dict[str, Any]:
     """Alternate fairly between internal tasks and external peer messages."""
-    worker_id = os.getenv("NEXUS_WORKER_ID", "worker-1")[:120]
-    with engine.connect() as conn:
-        row = conn.execute(
-            select(rotation_state.c.next_queue).where(rotation_state.c.worker_id == worker_id)
-        ).first()
-    first_kind = row.next_queue if row else "task"
+    first_kind = _reserve_next_queue(engine)
     first = process_task_one(engine) if first_kind == "task" else process_one(engine)
     selected_kind = first_kind
     if first.get("status") in {"idle", "busy"}:
@@ -660,17 +686,6 @@ def process_next_work(engine: Engine) -> dict[str, Any]:
         if second.get("status") not in {"idle", "busy"}:
             first = second
             selected_kind = second_kind
-    next_kind = "message" if selected_kind == "task" else "task"
-    with engine.begin() as conn:
-        exists = conn.execute(
-            select(rotation_state.c.worker_id).where(rotation_state.c.worker_id == worker_id)
-        ).first()
-        if exists:
-            conn.execute(update(rotation_state).where(
-                rotation_state.c.worker_id == worker_id
-            ).values(next_queue=next_kind))
-        else:
-            conn.execute(rotation_state.insert().values(worker_id=worker_id, next_queue=next_kind))
     return first
 
 
