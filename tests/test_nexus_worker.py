@@ -196,5 +196,51 @@ class NexusWorkerTests(unittest.TestCase):
         self.assertEqual(task["status"], "queued")
 
 
+
+    def test_stale_message_attempt_does_not_report_recovery_after_message_is_delivered(self):
+        message_id = self.queue_message()
+        now = nexus_worker.utcnow()
+        attempt_id = "superseded-message-attempt"
+        with self.engine.begin() as conn:
+            conn.execute(update(nexus_network.messages).where(
+                nexus_network.messages.c.message_id == message_id
+            ).values(status="delivered"))
+            conn.execute(nexus_worker.attempts.insert().values(
+                attempt_id=attempt_id, message_id=message_id, agent_id="MUSE",
+                attempt_number=1, status="processing", error_type=None,
+                started_at=now - timedelta(minutes=10), finished_at=None,
+            ))
+        recovered = nexus_worker.recover_stale_claims(self.engine, stale_after_seconds=60)
+        self.assertEqual(recovered, 0)
+        with self.engine.connect() as conn:
+            attempt = conn.execute(select(nexus_worker.attempts).where(
+                nexus_worker.attempts.c.attempt_id == attempt_id
+            )).mappings().one()
+        self.assertEqual(attempt["status"], "abandoned")
+
+    def test_stale_task_attempt_does_not_report_recovery_after_task_is_completed(self):
+        task_id = nexus_network.enqueue_task(
+            self.engine, title="Already complete", description="Completed elsewhere",
+            required_capabilities=["research"], created_by="owner",
+        )
+        attempt_id = "superseded-task-attempt"
+        now = nexus_worker.utcnow()
+        with self.engine.begin() as conn:
+            conn.execute(update(nexus_network.tasks).where(
+                nexus_network.tasks.c.task_id == task_id
+            ).values(status="completed"))
+            conn.execute(nexus_worker.task_attempts.insert().values(
+                attempt_id=attempt_id, task_id=task_id, attempt_number=1,
+                status="processing", error_type=None,
+                started_at=now - timedelta(minutes=20), finished_at=None,
+            ))
+        recovered = nexus_worker.recover_stale_task_claims(self.engine, stale_after_seconds=60)
+        self.assertEqual(recovered, 0)
+        with self.engine.connect() as conn:
+            attempt = conn.execute(select(nexus_worker.task_attempts).where(
+                nexus_worker.task_attempts.c.attempt_id == attempt_id
+            )).mappings().one()
+        self.assertEqual(attempt["status"], "abandoned")
+
 if __name__ == "__main__":
     unittest.main()
