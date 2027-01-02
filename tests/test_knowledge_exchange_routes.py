@@ -3,7 +3,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, func, select
 from werkzeug.security import generate_password_hash
 
 os.environ["APP_SECRET"] = "test-only-secret-that-is-long-enough-for-tests"
@@ -11,6 +11,7 @@ os.environ["DREKXUS_PASSWORD_HASH"] = generate_password_hash("test-owner-passwor
 
 import app as drekxus
 import nexus_knowledge_exchange as exchange
+import nexus_network
 
 
 class KnowledgeExchangeRouteTests(unittest.TestCase):
@@ -20,6 +21,13 @@ class KnowledgeExchangeRouteTests(unittest.TestCase):
             if rule.rule == "/api/knowledge/inbox" and "GET" in rule.methods
         ]
         self.assertEqual(len(matching), 1)
+
+    def test_internal_agents_are_registered_during_startup(self):
+        with drekxus.engine.connect() as connection:
+            registered = connection.execute(
+                select(func.count()).select_from(nexus_network.agents)
+            ).scalar_one()
+        self.assertEqual(registered, len(drekxus.AGENTS))
 
     def test_signed_machine_ingress_does_not_require_owner_browser_session(self):
         engine = create_engine("sqlite:///:memory:")
