@@ -126,12 +126,12 @@ class NexusWorkerTests(unittest.TestCase):
         self.assertEqual(message_run.call_count, 1)
 
     def test_queue_rotation_is_shared_across_distinct_worker_ids(self):
-        with patch.object(nexus_worker, "process_task_one", return_value={"status": "completed", "kind": "task"}) as task_run, \\
-             patch.object(nexus_worker, "process_one", return_value={"status": "delivered", "kind": "message"}) as message_run:
-            with patch.dict("os.environ", {"NEXUS_WORKER_ID": "worker-a"}):
-                first = nexus_worker.process_next_work(self.engine)
-            with patch.dict("os.environ", {"NEXUS_WORKER_ID": "worker-b"}):
-                second = nexus_worker.process_next_work(self.engine)
+        with patch.object(nexus_worker, "process_task_one", return_value={"status": "completed", "kind": "task"}) as task_run:
+            with patch.object(nexus_worker, "process_one", return_value={"status": "delivered", "kind": "message"}) as message_run:
+                with patch.dict("os.environ", {"NEXUS_WORKER_ID": "worker-a"}):
+                    first = nexus_worker.process_next_work(self.engine)
+                with patch.dict("os.environ", {"NEXUS_WORKER_ID": "worker-b"}):
+                    second = nexus_worker.process_next_work(self.engine)
         self.assertEqual(first["kind"], "task")
         self.assertEqual(second["kind"], "message")
         self.assertEqual(task_run.call_count, 1)
