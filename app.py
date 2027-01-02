@@ -9,6 +9,7 @@ from flask import Flask, request, jsonify, render_template_string, redirect, url
 from openai import OpenAI
 
 import nexus_error_memory
+import nexus_knowledge_exchange
 import nexus_network
 import nexus_connectors
 import uuid
@@ -315,33 +316,6 @@ def log_activity(department, event):
         print(f"Activity log failed: {error}")
 
 
-initialize_database()
-try:
-    nexus_error_memory.initialize(engine)
-    nexus_network.initialize(engine)
-    for agent_id, agent_config in AGENTS.items():
-        nexus_network.register_agent(
-            engine,
-            agent_id=agent_id,
-            display_name=agent_config["name"],
-            provider=AGENT_RUNTIMES.get(agent_id, {}).get("provider", "unconfigured"),
-            capabilities=[agent_id, "collaboration", "private_memory", "shared_message_bus"],
-            permissions=["read_shared_reports", "write_own_reports"],
-            version="internal-1",
-        )
-    for external in nexus_connectors.configured_external_agents():
-        nexus_network.register_agent(
-            engine,
-            agent_id=external["agent_id"],
-            display_name=external["agent_id"],
-            provider="owner_configured_https",
-            endpoint=external["endpoint"],
-            capabilities=["external_agent", "collaboration"],
-            permissions=["receive_scoped_tasks", "return_reports"],
-            version="nexus-a2a/1",
-        )
-except Exception as error:
-    app.logger.exception("NEXUS network initialization failed: %s", error)
 
 # =====================================================
 # CENTRAL INTELLIGENCE — DEPARTMENT SELECTION
@@ -378,6 +352,35 @@ def select_department(message):
 
 
 AGENT_RUNTIMES = build_agent_runtimes(AGENTS.keys())
+
+initialize_database()
+try:
+    nexus_error_memory.initialize(engine)
+    nexus_knowledge_exchange.initialize(engine)
+    nexus_network.initialize(engine)
+    for agent_id, agent_config in AGENTS.items():
+        nexus_network.register_agent(
+            engine,
+            agent_id=agent_id,
+            display_name=agent_config["name"],
+            provider=AGENT_RUNTIMES.get(agent_id, {}).get("provider", "unconfigured"),
+            capabilities=[agent_id, "collaboration", "private_memory", "shared_message_bus"],
+            permissions=["read_shared_reports", "write_own_reports"],
+            version="internal-1",
+        )
+    for external in nexus_connectors.configured_external_agents():
+        nexus_network.register_agent(
+            engine,
+            agent_id=external["agent_id"],
+            display_name=external["agent_id"],
+            provider="owner_configured_https",
+            endpoint=external["endpoint"],
+            capabilities=["external_agent", "collaboration"],
+            permissions=["receive_scoped_tasks", "return_reports"],
+            version="nexus-a2a/1",
+        )
+except Exception as error:
+    app.logger.exception("NEXUS network initialization failed: %s", error)
 
 
 # =====================================================
@@ -649,7 +652,7 @@ def new_csrf_token():
 @app.before_request
 def enforce_owner_authentication():
     # External agents authenticate with their own per-agent bearer token.
-    if request.endpoint in {"external_agent_inbox", "external_agent_message_status"}:
+    if request.endpoint in {"external_agent_inbox", "external_agent_message_status", "knowledge_exchange_inbox"}:
         return None
     if not AUTH_READY:
         return jsonify({"error": "Security is not configured. Set APP_SECRET and DREKXUS_PASSWORD_HASH in Vercel, then redeploy."}), 503
@@ -1021,6 +1024,85 @@ async function queueBackgroundMission() {
 @app.route("/")
 def home():
     return render_template_string(HTML, agents=AGENTS, csrf_token=new_csrf_token())
+
+
+
+@app.route("/api/knowledge/inbox", methods=["POST"])
+def knowledge_exchange_inbox():
+    raw = request.get_data(cache=True)
+    if len(raw) > 1_500_000:
+        return jsonify({"error": "Knowledge batch too large"}), 413
+    authorization = request.headers.get("Authorization", "")
+    supplied_token = authorization[7:].strip() if authorization.startswith("Bearer ") else ""
+    expected_token = os.getenv("DREKXUS_KNOWLEDGE_TOKEN", "")
+    if not expected_token or not secrets.compare_digest(expected_token, supplied_token):
+        return jsonify({"error": "Invalid knowledge receiver credentials"}), 401
+    secret = os.getenv("NEXUS_KNOWLEDGE_SHARED_SECRET", "")
+    if not nexus_knowledge_exchange.verify_signature(
+        secret, raw, request.headers.get("X-Knowledge-Signature", "")
+    ):
+        return jsonify({"error": "Invalid knowledge signature"}), 401
+    try:
+        batch = json.loads(raw.decode("utf-8"))
+        result = nexus_knowledge_exchange.receive_batch(engine, batch)
+    except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
+        return jsonify({"error": "Invalid knowledge batch"}), 400
+    return jsonify(result), 202
+
+
+
+@app.route("/api/knowledge/inbox", methods=["GET"])
+def knowledge_exchange_inbox_list():
+    if not session.get("authenticated"):
+        return jsonify({"error": "Authentication required"}), 401
+    with engine.connect() as db:
+        rows = db.execute(
+            select(nexus_knowledge_exchange.shared_inbox)
+            .order_by(nexus_knowledge_exchange.shared_inbox.c.received_at.desc())
+            .limit(200)
+        ).mappings().all()
+    items = []
+    for row in rows:
+        item = dict(row)
+        if item.get("received_at"):
+            item["received_at"] = item["received_at"].isoformat()
+        items.append(item)
+    return jsonify({"items": items, "activated": 0})
+
+
+
+
+
+
+
+@app.route("/api/knowledge/inbox/<inbox_id>/review", methods=["POST"])
+def knowledge_exchange_review(inbox_id):
+    if not session.get("authenticated"):
+        return jsonify({"error": "Authentication required"}), 401
+    data = request.get_json(silent=True) or {}
+    decision = str(data.get("decision", "")).strip().lower()
+    note = str(data.get("note", ""))[:1000]
+    try:
+        result = nexus_knowledge_exchange.review_item(
+            engine, inbox_id=inbox_id, decision=decision,
+            reviewer="owner_session", note=note,
+        )
+    except KeyError:
+        return jsonify({"error": "Knowledge item not found"}), 404
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 409
+    return jsonify(result)
+
+
+@app.route("/api/knowledge/push", methods=["POST"])
+def knowledge_exchange_push():
+    if not session.get("authenticated"):
+        return jsonify({"error": "Authentication required"}), 401
+    try:
+        result = nexus_knowledge_exchange.push_verified_lessons(engine)
+    except RuntimeError as error:
+        return jsonify({"error": str(error)}), 503
+    return jsonify(result)
 
 
 @app.route("/api/chat", methods=["POST"])
