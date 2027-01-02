@@ -651,7 +651,7 @@ def new_csrf_token():
 @app.before_request
 def enforce_owner_authentication():
     # External agents authenticate with their own per-agent bearer token.
-    if request.endpoint in {"external_agent_inbox", "external_agent_message_status"}:
+    if request.endpoint in {"external_agent_inbox", "external_agent_message_status", "knowledge_exchange_inbox"}:
         return None
     if not AUTH_READY:
         return jsonify({"error": "Security is not configured. Set APP_SECRET and DREKXUS_PASSWORD_HASH in Vercel, then redeploy."}), 503
@@ -1070,23 +1070,7 @@ def knowledge_exchange_inbox_list():
 
 
 
-@app.route("/api/knowledge/inbox", methods=["GET"])
-def knowledge_exchange_inbox_list():
-    if not session.get("authenticated"):
-        return jsonify({"error": "Authentication required"}), 401
-    with engine.connect() as db:
-        rows = db.execute(
-            select(nexus_knowledge_exchange.shared_inbox)
-            .order_by(nexus_knowledge_exchange.shared_inbox.c.received_at.desc())
-            .limit(200)
-        ).mappings().all()
-    items = []
-    for row in rows:
-        item = dict(row)
-        if item.get("received_at"):
-            item["received_at"] = item["received_at"].isoformat()
-        items.append(item)
-    return jsonify({"items": items, "activated": 0})
+
 
 
 
