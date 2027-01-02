@@ -187,6 +187,22 @@ class NexusWorkerTests(unittest.TestCase):
         self.assertEqual(task["assigned_agent_id"], "research")
         self.assertEqual(task["result"]["response"], "A tested plan")
 
+    def test_fair_agent_selection_runs_inside_task_claim_transaction(self):
+        nexus_network.enqueue_task(
+            self.engine, title="Serialized assignment", description="Assign fairly",
+            required_capabilities=["research"], created_by="owner",
+        )
+        with patch.object(
+            nexus_network, "select_fair_agent", wraps=nexus_network.select_fair_agent
+        ) as choose_agent:
+            with patch.object(
+                nexus_worker, "_run_task_with_gemini",
+                return_value=("Assigned safely", "test-model"),
+            ):
+                result = nexus_worker.process_task_one(self.engine)
+        self.assertEqual(result["status"], "completed")
+        self.assertIsNotNone(choose_agent.call_args.kwargs.get("connection"))
+
     def test_approval_gated_task_is_never_executed(self):
         task_id = nexus_network.enqueue_task(
             self.engine, title="Publish site", description="Publish to production",
