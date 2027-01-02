@@ -552,16 +552,18 @@ def process_task_one(
     if candidate is None:
         return {"status": "idle"}
 
-    selected_agent = nexus_network.select_fair_agent(
-        engine, candidate.get("required_capabilities") or []
-    )
-    if selected_agent is None:
-        return {"status": "idle", "reason": "no_internal_agent_available"}
-    candidate["assigned_agent_id"] = selected_agent["agent_id"]
-
     task_id = candidate["task_id"]
     attempt_id = str(uuid.uuid4())
     with engine.begin() as conn:
+        # Lock eligible agent rows before reading assignment totals. Concurrent
+        # workers therefore make fair choices from a serialized view of load.
+        selected_agent = nexus_network.select_fair_agent(
+            engine,
+            candidate.get("required_capabilities") or [],
+            connection=conn,
+        )
+        if selected_agent is None:
+            return {"status": "idle", "reason": "no_internal_agent_available"}
         claimed = conn.execute(
             update(nexus_network.tasks).where(
                 nexus_network.tasks.c.task_id == task_id,
@@ -569,7 +571,7 @@ def process_task_one(
                 nexus_network.tasks.c.requires_approval.is_(False),
             ).values(
                 status="processing",
-                assigned_agent_id=candidate["assigned_agent_id"],
+                assigned_agent_id=selected_agent["agent_id"],
                 updated_at=now,
             )
         )
