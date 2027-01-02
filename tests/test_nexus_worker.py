@@ -242,5 +242,45 @@ class NexusWorkerTests(unittest.TestCase):
             )).mappings().one()
         self.assertEqual(attempt["status"], "abandoned")
 
+
+    def test_late_message_result_cannot_overwrite_recovered_claim(self):
+        message_id = self.queue_message()
+        def slow_peer(*args, **kwargs):
+            with self.engine.begin() as conn:
+                conn.execute(update(nexus_worker.attempts).where(
+                    nexus_worker.attempts.c.message_id == message_id
+                ).values(started_at=nexus_worker.utcnow() - timedelta(minutes=10)))
+            self.assertEqual(nexus_worker.recover_stale_claims(self.engine, stale_after_seconds=60), 1)
+            return "late response"
+        with patch("nexus_connectors.invoke_external_agent", side_effect=slow_peer):
+            result = nexus_worker.process_one(self.engine)
+        self.assertEqual(result["status"], "lease_lost")
+        with self.engine.connect() as conn:
+            row = conn.execute(select(nexus_network.messages).where(
+                nexus_network.messages.c.message_id == message_id
+            )).mappings().one()
+        self.assertEqual(row["status"], "queued")
+
+    def test_late_task_result_cannot_overwrite_recovered_claim(self):
+        task_id = nexus_network.enqueue_task(
+            self.engine, title="Slow research", description="Research",
+            required_capabilities=["research"], created_by="owner",
+        )
+        def slow_task(task):
+            with self.engine.begin() as conn:
+                conn.execute(update(nexus_worker.task_attempts).where(
+                    nexus_worker.task_attempts.c.task_id == task_id
+                ).values(started_at=nexus_worker.utcnow() - timedelta(minutes=10)))
+            self.assertEqual(nexus_worker.recover_stale_task_claims(self.engine, stale_after_seconds=60), 1)
+            return "late result", "test-model"
+        with patch("nexus_worker._run_task_with_gemini", side_effect=slow_task):
+            result = nexus_worker.process_task_one(self.engine)
+        self.assertEqual(result["status"], "lease_lost")
+        with self.engine.connect() as conn:
+            row = conn.execute(select(nexus_network.tasks).where(
+                nexus_network.tasks.c.task_id == task_id
+            )).mappings().one()
+        self.assertEqual(row["status"], "queued")
+
 if __name__ == "__main__":
     unittest.main()
