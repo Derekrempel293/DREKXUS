@@ -316,34 +316,6 @@ def log_activity(department, event):
         print(f"Activity log failed: {error}")
 
 
-initialize_database()
-try:
-    nexus_error_memory.initialize(engine)
-    nexus_knowledge_exchange.initialize(engine)
-    nexus_network.initialize(engine)
-    for agent_id, agent_config in AGENTS.items():
-        nexus_network.register_agent(
-            engine,
-            agent_id=agent_id,
-            display_name=agent_config["name"],
-            provider=AGENT_RUNTIMES.get(agent_id, {}).get("provider", "unconfigured"),
-            capabilities=[agent_id, "collaboration", "private_memory", "shared_message_bus"],
-            permissions=["read_shared_reports", "write_own_reports"],
-            version="internal-1",
-        )
-    for external in nexus_connectors.configured_external_agents():
-        nexus_network.register_agent(
-            engine,
-            agent_id=external["agent_id"],
-            display_name=external["agent_id"],
-            provider="owner_configured_https",
-            endpoint=external["endpoint"],
-            capabilities=["external_agent", "collaboration"],
-            permissions=["receive_scoped_tasks", "return_reports"],
-            version="nexus-a2a/1",
-        )
-except Exception as error:
-    app.logger.exception("NEXUS network initialization failed: %s", error)
 
 # =====================================================
 # CENTRAL INTELLIGENCE — DEPARTMENT SELECTION
@@ -380,6 +352,35 @@ def select_department(message):
 
 
 AGENT_RUNTIMES = build_agent_runtimes(AGENTS.keys())
+
+initialize_database()
+try:
+    nexus_error_memory.initialize(engine)
+    nexus_knowledge_exchange.initialize(engine)
+    nexus_network.initialize(engine)
+    for agent_id, agent_config in AGENTS.items():
+        nexus_network.register_agent(
+            engine,
+            agent_id=agent_id,
+            display_name=agent_config["name"],
+            provider=AGENT_RUNTIMES.get(agent_id, {}).get("provider", "unconfigured"),
+            capabilities=[agent_id, "collaboration", "private_memory", "shared_message_bus"],
+            permissions=["read_shared_reports", "write_own_reports"],
+            version="internal-1",
+        )
+    for external in nexus_connectors.configured_external_agents():
+        nexus_network.register_agent(
+            engine,
+            agent_id=external["agent_id"],
+            display_name=external["agent_id"],
+            provider="owner_configured_https",
+            endpoint=external["endpoint"],
+            capabilities=["external_agent", "collaboration"],
+            permissions=["receive_scoped_tasks", "return_reports"],
+            version="nexus-a2a/1",
+        )
+except Exception as error:
+    app.logger.exception("NEXUS network initialization failed: %s", error)
 
 
 # =====================================================
